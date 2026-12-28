@@ -1,0 +1,406 @@
+{
+  "tested_commit": "5a1bbf58c146aa8c9599bbd6eddabf93feb18046",
+  "system": "CachyOS x86-64, Linux 7.4, i7-13620H, Blood 0.0.25, Clang 23",
+  "column_order": [
+    "grex 1.4.6",
+    "blood-grex"
+  ],
+  "units": "ms, cpu_ms, interval, startup and compile_ms are milliseconds. rss_kib, rss, Rss, Pss and Private_Dirty are KiB. updates and total count terminal bytes. p95 is nearest rank.",
+  "results": {
+    "little": {
+      "bytes": [
+        56,
+        57
+      ],
+      "same": false,
+      "count": 10,
+      "probes": 37,
+      "regex": [
+        {
+          "chars": 55,
+          "bytes": 55,
+          "compile_ms": 0.12683699605986476,
+          "false_neg": 0,
+          "false_pos": 0,
+          "validation_ms": 0.0407129991799593
+        },
+        {
+          "chars": 56,
+          "bytes": 56,
+          "compile_ms": 0.1457170001231134,
+          "false_neg": 0,
+          "false_pos": 0,
+          "validation_ms": 0.03648200072348118
+        }
+      ],
+      "ms": [
+        {
+          "median": 2.0950965000000004,
+          "p95": 2.226294,
+          "minimum": 1.853121,
+          "maximum": 2.324774
+        },
+        {
+          "median": 0.935967,
+          "p95": 1.026227,
+          "minimum": 0.829098,
+          "maximum": 1.038517
+        }
+      ],
+      "cpu_ms": [
+        {
+          "median": 1.9485000000000001,
+          "p95": 2.062,
+          "minimum": 1.695,
+          "maximum": 2.155
+        },
+        {
+          "median": 0.818,
+          "p95": 0.884,
+          "minimum": 0.71,
+          "maximum": 0.918
+        }
+      ],
+      "rss_kib": [
+        {
+          "median": 3760.0,
+          "p95": 3972.0,
+          "minimum": 3508.0,
+          "maximum": 3988.0
+        },
+        {
+          "median": 2160.0,
+          "p95": 2196.0,
+          "minimum": 2076.0,
+          "maximum": 2200.0
+        }
+      ],
+      "wins": 24
+    },
+    "names": {
+      "ms": [
+        {
+          "median": 25.95103,
+          "p95": 37.637348,
+          "minimum": 18.559038,
+          "maximum": 37.637348
+        },
+        {
+          "median": 0.7563305,
+          "p95": 0.943193,
+          "minimum": 0.6953,
+          "maximum": 0.943193
+        }
+      ],
+      "cpu_ms": [
+        {
+          "median": 25.728,
+          "p95": 37.235,
+          "minimum": 18.371,
+          "maximum": 37.235
+        },
+        {
+          "median": 0.6825000000000001,
+          "p95": 0.848,
+          "minimum": 0.629,
+          "maximum": 0.848
+        }
+      ],
+      "rss_kib": [
+        {
+          "median": 11370.0,
+          "p95": 11560.0,
+          "minimum": 11224.0,
+          "maximum": 11560.0
+        },
+        {
+          "median": 2268.0,
+          "p95": 2328.0,
+          "minimum": 2204.0,
+          "maximum": 2328.0
+        }
+      ],
+      "bytes": [
+        {
+          "median": 812.0,
+          "p95": 812.0,
+          "minimum": 812.0,
+          "maximum": 812.0
+        },
+        {
+          "median": 818.0,
+          "p95": 818.0,
+          "minimum": 818.0,
+          "maximum": 818.0
+        }
+      ],
+      "compile_ms": [
+        {
+          "median": 0.7911459979368374,
+          "p95": 1.353874002234079,
+          "minimum": 0.5857599971932359,
+          "maximum": 1.353874002234079
+        },
+        {
+          "median": 1.2802170022041537,
+          "p95": 1.9278350009699352,
+          "minimum": 0.6237170018721372,
+          "maximum": 1.9278350009699352
+        }
+      ],
+      "count": 86
+    },
+    "suffix": {
+      "bytes": [
+        39,
+        20557
+      ],
+      "same": false,
+      "count": 1000,
+      "probes": 4000,
+      "regex": [
+        {
+          "chars": 38,
+          "bytes": 38,
+          "compile_ms": 0.034115000744350255,
+          "false_neg": 0,
+          "false_pos": 0,
+          "validation_ms": 0.6491070016636513
+        },
+        {
+          "chars": 20556,
+          "bytes": 20556,
+          "compile_ms": 10.691326999221928,
+          "false_neg": 0,
+          "false_pos": 0,
+          "validation_ms": 0.9586239975760691
+        }
+      ],
+      "ms": [
+        {
+          "median": 70.3949835,
+          "p95": 81.926739,
+          "minimum": 65.214327,
+          "maximum": 83.187263
+        },
+        {
+          "median": 3.5607854999999997,
+          "p95": 3.866266,
+          "minimum": 2.402069,
+          "maximum": 3.958459
+        }
+      ],
+      "cpu_ms": [
+        {
+          "median": 69.936,
+          "p95": 81.361,
+          "minimum": 64.818,
+          "maximum": 82.746
+        },
+        {
+          "median": 3.424,
+          "p95": 3.616,
+          "minimum": 2.26,
+          "maximum": 3.628
+        }
+      ],
+      "rss_kib": [
+        {
+          "median": 11324.0,
+          "p95": 11468.0,
+          "minimum": 11176.0,
+          "maximum": 11632.0
+        },
+        {
+          "median": 4000.0,
+          "p95": 4048.0,
+          "minimum": 3896.0,
+          "maximum": 4052.0
+        }
+      ],
+      "wins": 24
+    },
+    "ids": {
+      "bytes": [
+        8771,
+        8568
+      ],
+      "same": false,
+      "count": 1000,
+      "probes": 4000,
+      "regex": [
+        {
+          "chars": 8770,
+          "bytes": 8770,
+          "compile_ms": 5.849877001310233,
+          "false_neg": 0,
+          "false_pos": 0,
+          "validation_ms": 11.651444998278748
+        },
+        {
+          "chars": 8567,
+          "bytes": 8567,
+          "compile_ms": 5.636820002109744,
+          "false_neg": 0,
+          "false_pos": 0,
+          "validation_ms": 1.010132000374142
+        }
+      ],
+      "ms": [
+        {
+          "median": 876.6331680000001,
+          "p95": 883.860085,
+          "minimum": 864.694054,
+          "maximum": 901.242106
+        },
+        {
+          "median": 1.872007,
+          "p95": 2.153191,
+          "minimum": 1.650073,
+          "maximum": 2.216131
+        }
+      ],
+      "cpu_ms": [
+        {
+          "median": 873.742,
+          "p95": 881.105,
+          "minimum": 860.88,
+          "maximum": 897.601
+        },
+        {
+          "median": 1.7515,
+          "p95": 2.031,
+          "minimum": 1.516,
+          "maximum": 2.057
+        }
+      ],
+      "rss_kib": [
+        {
+          "median": 449440.0,
+          "p95": 449588.0,
+          "minimum": 449268.0,
+          "maximum": 449620.0
+        },
+        {
+          "median": 2708.0,
+          "p95": 2772.0,
+          "minimum": 2636.0,
+          "maximum": 2772.0
+        }
+      ],
+      "wins": 24
+    },
+    "sequence": {
+      "bytes": [
+        30,
+        7562
+      ],
+      "same": false,
+      "count": 10000,
+      "probes": 31000,
+      "regex": [
+        {
+          "chars": 29,
+          "bytes": 29,
+          "compile_ms": 0.029009999707341194,
+          "false_neg": 0,
+          "false_pos": 0,
+          "validation_ms": 7.571609996375628
+        },
+        {
+          "chars": 7561,
+          "bytes": 7561,
+          "compile_ms": 5.810441994981375,
+          "false_neg": 0,
+          "false_pos": 0,
+          "validation_ms": 7.3514589967089705
+        }
+      ],
+      "ms": [
+        {
+          "median": 49.9993235,
+          "p95": 54.186686,
+          "minimum": 46.284921,
+          "maximum": 63.049365
+        },
+        {
+          "median": 2.2589734999999997,
+          "p95": 2.648146,
+          "minimum": 1.807856,
+          "maximum": 2.716893
+        }
+      ],
+      "cpu_ms": [
+        {
+          "median": 49.644000000000005,
+          "p95": 53.611,
+          "minimum": 45.971,
+          "maximum": 62.303
+        },
+        {
+          "median": 2.1195000000000004,
+          "p95": 2.404,
+          "minimum": 1.695,
+          "maximum": 2.482
+        }
+      ],
+      "rss_kib": [
+        {
+          "median": 23996.0,
+          "p95": 24112.0,
+          "minimum": 23588.0,
+          "maximum": 24140.0
+        },
+        {
+          "median": 3292.0,
+          "p95": 3348.0,
+          "minimum": 3056.0,
+          "maximum": 3348.0
+        }
+      ],
+      "wins": 24
+    },
+    "seed100": {
+      "blood-grex": {
+        "median": 0.853306999488268,
+        "p95": 1.0033409998868592,
+        "minimum": 0.7471810022252612,
+        "maximum": 1.0033409998868592
+      },
+      "grex": {
+        "median": 26.576477001071908,
+        "p95": 35.32098900177516,
+        "minimum": 20.403790003911126,
+        "maximum": 35.32098900177516
+      }
+    },
+    "seed500": {
+      "blood-grex": {
+        "median": 1.504635001765564,
+        "p95": 1.6856689981068484,
+        "minimum": 1.4359549968503416,
+        "maximum": 1.6856689981068484
+      },
+      "grex": {
+        "median": 298.9008969962015,
+        "p95": 352.5004299954162,
+        "minimum": 283.2666859976598,
+        "maximum": 352.5004299954162
+      }
+    },
+    "seed1000": {
+      "blood-grex": {
+        "median": 1.962819995242171,
+        "p95": 2.6111510014743544,
+        "minimum": 1.4939009997760877,
+        "maximum": 2.6111510014743544
+      },
+      "grex": {
+        "median": 884.4761670043226,
+        "p95": 913.0415839972557,
+        "minimum": 876.4209399960237,
+        "maximum": 913.0415839972557
+      }
+    }
+  }
+}
