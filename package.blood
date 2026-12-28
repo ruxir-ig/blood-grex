@@ -1,0 +1,7 @@
+Package {
+    name: "blood_grex"
+    version: "0.1.0"
+    entry: "blood_grex.main"
+    src: "src"
+    caps: [.Env, .Stdio]
+}

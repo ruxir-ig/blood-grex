@@ -1,0 +1,189 @@
+namespace blood_grex
+
+/// A trie node, labelled with the character on the edge that leads to it. Nodes live in one
+/// `Vec`, and `children` holds indices into it.
+priv struct Node {
+    char: u32
+    terminal: bool = false
+    children: Vec<u64> = []
+}
+
+/// What is left to print. `Visit` prints a node's subtree, `Enter` its own character first.
+priv enum Step {
+    Visit(u64),
+    Enter(u64),
+    Text(str),
+}
+
+/// Regex text plus the length of a digit run that has not been printed yet.
+priv struct Output {
+    text: str = ""
+    digits: u64 = 0
+}
+
+/// Builds one anchored regex that matches exactly `examples`. With `digits`, every ASCII digit
+/// in the examples stands for any ASCII digit, so only the lengths of digit runs are kept.
+pub fn regex_for(examples: Vec<str>, digits: bool) -> str {
+    // Every generalised digit is stored as '0'. No other digit can occur then, so '0' is free to
+    // mean "any digit" when `digits` is set.
+    let words = [if digits { mask_digits(word) } else { word.clone() } for word in examples]
+    // Sorting makes the output independent of argument order, and means a new word can only share
+    // the most recently added child of each node.
+    words.sort()
+    render(build_trie(words), digits)
+}
+
+priv fn mask_digits(word: str) -> str {
+    let masked = std.text.with_capacity(word.len())
+    for c in word.chars() {
+        masked.push_scalar(if c >= '0' && c <= '9' { '0' } else { c })
+    }
+    masked
+}
+
+priv fn build_trie(sorted_words: Vec<str>) -> Vec<Node> {
+    let nodes: Vec<Node> = [Node { char: 0 }]
+    for word in sorted_words {
+        let at: u64 = 0
+        for c in word.chars() {
+            let count = nodes[at].children.len()
+            // The root is nobody's child, so 0 means "no child yet".
+            let last = if count > 0 { nodes[at].children[count - 1] } else { 0 }
+            if last != 0 && nodes[last].char == c {
+                at = last
+            } else {
+                let next = nodes.len()
+                nodes.push(Node { char: c })
+                nodes[at].children.push(next)
+                at = next
+            }
+        }
+        nodes[at].terminal = true
+    }
+    nodes
+}
+
+/// Walks the trie with an explicit stack, so a long example cannot exhaust the call stack.
+priv fn render(nodes: Vec<Node>, digits: bool) -> str {
+    let out = Output {}
+    out.push("^")
+    let todo: Vec<Step> = [.Visit(0)]
+    while !todo.is_empty() {
+        let step = todo.pop() ?? break
+        match move step {
+            .Text(text) => out.push(text),
+            .Enter(at) => {
+                out.push_char(nodes[at].char, digits)
+                todo.push(.Visit(at))
+            },
+            .Visit(at) => visit(nodes, at, digits, mut out, mut todo),
+        }
+    }
+    out.push("$$")
+    out.text
+}
+
+priv fn visit(nodes: Vec<Node>, at: u64, digits: bool, mut out: Output, mut todo: Vec<Step>) {
+    let children = nodes[at].children.view_of()
+    let leaves = [nodes[child].char for child in children if nodes[child].children.is_empty()]
+    let branches = [child for child in children if !nodes[child].children.is_empty()]
+    // A word that ends here makes everything below it optional.
+    let optional = nodes[at].terminal && !children.is_empty()
+
+    if branches.is_empty() {
+        // Keep the `?` off a preceding `[0-9]{n}`, where it would mean "lazy".
+        if optional { out.flush_digits() }
+        out.push_one_of(leaves, digits)
+        if optional { out.push("?") }
+        return
+    }
+    if branches.len() == 1 && leaves.is_empty() && !optional {
+        todo.push(.Enter(branches[0]))
+        return
+    }
+
+    out.push("(?:")
+    out.push_one_of(leaves, digits)
+    todo.push(.Text(if optional { ")?" } else { ")" }))
+    // Last in, first out: push the branches backwards.
+    let i = branches.len()
+    while i > 0 {
+        i = i - 1
+        todo.push(.Enter(branches[i]))
+        if i > 0 || !leaves.is_empty() { todo.push(.Text("|")) }
+    }
+}
+
+priv fn Output.push(mut out: Output, text: str) {
+    out.flush_digits()
+    out.text.push(text)
+}
+
+priv fn Output.flush_digits(mut out: Output) {
+    if out.digits > 0 { out.text.push("[0-9]") }
+    if out.digits > 1 { out.text.push("{${out.digits}}") }
+    out.digits = 0
+}
+
+/// One character outside a class. Digits are only counted, so neighbours join into `[0-9]{n}`.
+priv fn Output.push_char(mut out: Output, c: u32, digits: bool) {
+    if digits && c == '0' {
+        out.digits = out.digits + 1
+        return
+    }
+    out.flush_digits()
+    push_escaped(mut out.text, c, r"\^$.|?*+()[]{}")
+}
+
+/// Any one of `chars`, which are sorted and distinct: nothing, a character, or a class.
+priv fn Output.push_one_of(mut out: Output, chars: Vec<u32>, digits: bool) {
+    if chars.is_empty() { return }
+    if chars.len() == 1 {
+        out.push_char(chars[0], digits)
+        return
+    }
+    out.push("[")
+    let i: u64 = 0
+    while i < chars.len() {
+        if digits && chars[i] == '0' {
+            out.text.push("0-9")
+            i = i + 1
+            continue
+        }
+        let end = i
+        while end + 1 < chars.len() && chars[end + 1] == chars[end] + 1 && !(digits && chars[end + 1] == '0') {
+            end = end + 1
+        }
+        push_class_char(mut out.text, chars[i])
+        if end > i + 1 { out.text.push("-") }
+        if end > i { push_class_char(mut out.text, chars[end]) }
+        i = end + 1
+    }
+    out.text.push("]")
+}
+
+priv fn push_class_char(mut text: str, c: u32) { push_escaped(mut text, c, r"\^$.|?*+()[]{}-") }
+
+/// Appends `c`, with a backslash if it is in `special`. Control characters become escapes, which
+/// keeps the regex on one line.
+priv fn push_escaped(mut text: str, c: u32, special: str) {
+    if c == '\n' {
+        text.push(r"\n")
+    } else if c == '\r' {
+        text.push(r"\r")
+    } else if c == '\t' {
+        text.push(r"\t")
+    } else if c < 0x20 || (c >= 0x7f && c < 0xa0) {
+        let hex = "0123456789abcdef"
+        let high = (c / 16).to_u64()
+        let low = (c % 16).to_u64()
+        text.push(r"\x")
+        text.push(hex[high..high + 1])
+        text.push(hex[low..low + 1])
+    } else {
+        for s in special.chars() {
+            if s == c { text.push(r"\") }
+        }
+        text.push_scalar(c)
+    }
+}

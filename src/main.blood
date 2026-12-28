@@ -1,0 +1,94 @@
+namespace blood_grex
+
+priv const VERSION: str = "blood-grex 0.1.0\n"
+
+priv const HELP: str = r#"blood-grex: write a regex that matches the given examples and nothing else
+
+Usage:
+  blood-grex [OPTIONS] [--] EXAMPLE...
+  blood-grex [OPTIONS] < examples.txt
+
+With no EXAMPLE, reads one example per line from standard input. A blank line,
+or an empty argument, is the empty string.
+
+Options:
+  -d, --digits   let each ASCII digit match any ASCII digit; run lengths stay fixed
+  -h, --help     print this help
+  -V, --version  print the version
+  --             treat everything after this as examples
+
+Examples:
+  blood-grex foobar foobaz              ^fooba[rz]$
+  blood-grex cat dog                    ^(?:cat|dog)$
+  blood-grex -d v1.22 v3.44             ^v[0-9]\.[0-9]{2}$
+  printf 'a.b\na.c\n' | blood-grex      ^a\.[bc]$
+  blood-grex -- -1 -2                   ^-[12]$
+
+The regex is for Unicode-aware engines: PCRE2, Perl, Python, JavaScript with the
+u flag, Rust. In Perl, PCRE and Python, $ also matches before a final newline.
+
+Exit status: 0 success, 1 input or output error, 2 usage error.
+"#
+
+/// Why there is no regex to print: the message for stderr and the exit status.
+priv struct Refusal { message: str, status: u8 }
+
+priv fn usage(message: str) -> Refusal {
+    Refusal { message: "$message\nTry 'blood-grex --help'.", status: 2 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            std.sys.Stdio.write_out(run()?)?
+            0
+        } catch {
+            Refusal { message, status } => {
+                std.sys.Stdio.eprintln("blood-grex: $message")
+                status
+            },
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("blood-grex: cannot read or write $path")
+                1
+            },
+        }
+    }
+}
+
+/// Everything the program prints on stdout.
+priv fn run() -> str needs { std.sys.Env, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let examples: Vec<str> = []
+    let digits = false
+    let options = true
+    let i: u64 = 0
+    while std.sys.Env.arg_bytes(i) is .Some(raw) {
+        i = i + 1
+        let arg = decode(raw, "argument $i")?
+        if !options || arg == "-" || !arg.starts_with("-") {
+            examples.push(arg)
+        } else if arg == "--" {
+            options = false
+        } else if arg == "-d" || arg == "--digits" {
+            digits = true
+        } else if arg == "-h" || arg == "--help" {
+            return HELP
+        } else if arg == "-V" || arg == "--version" {
+            return VERSION
+        } else {
+            fail usage("unknown option '$arg'; put -- before examples that start with -")
+        }
+    }
+    if examples.is_empty() {
+        let input = decode(std.sys.Stdio.read_all_bytes(std.u64.MAX)?, "standard input")?
+        if input.is_empty() { fail usage("no examples given") }
+        examples = input.split("\n")
+        // A final newline ends the last example instead of starting another.
+        if input.ends_with("\n") { examples.truncate(examples.len() - 1) }
+    }
+    let regex = regex_for(examples, digits)
+    "$regex\n"
+}
+
+priv fn decode(raw: [u8], source: str) -> str fails { Refusal } {
+    std.text.from_utf8_slice(raw) ?? fail Refusal { message: "$source is not valid UTF-8", status: 1 }
+}

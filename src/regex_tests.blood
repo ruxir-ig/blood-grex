@@ -1,0 +1,27 @@
+namespace blood_grex
+
+test "literals share their prefixes" {
+    assert regex_for(["foobar", "foobaz"], false) == r"^fooba[rz]$"
+    assert regex_for(["foobar", "foo"], false) == r"^foo(?:bar)?$"
+    assert regex_for(["dog", "cat", "dog"], false) == r"^(?:cat|dog)$"
+    assert regex_for(["a", "bc", "bd"], false) == r"^(?:a|b[cd])$"
+}
+
+test "the empty example makes the rest optional" {
+    assert regex_for([""], false) == r"^$"
+    assert regex_for(["", "a"], false) == r"^a?$"
+    assert regex_for(["", "ab"], false) == r"^(?:ab)?$"
+}
+
+test "syntax and control characters are escaped" {
+    assert regex_for([r"\^$.|?*+()[]{}-"], false) == r"^\\\^\$\.\|\?\*\+\(\)\[\]\{\}-$"
+    assert regex_for(["-", "]", "^", "é"], false) == r"^[\-\]\^é]$"
+    assert regex_for(["\n\t\r"], false) == r"^\n\t\r$"
+}
+
+test "digits generalise only on request, at fixed lengths" {
+    assert regex_for(["v1.22", "v3.44"], false) == r"^v(?:1\.22|3\.44)$"
+    assert regex_for(["v1.22", "v3.44"], true) == r"^v[0-9]\.[0-9]{2}$"
+    assert regex_for(["1", "12"], true) == r"^[0-9][0-9]?$"
+    assert regex_for([".", "/", "7", "x"], true) == r"^[\./0-9x]$"
+}
