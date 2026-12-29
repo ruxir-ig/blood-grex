@@ -4,7 +4,7 @@ Turn a list of strings into one anchored regular expression. By default, each ex
 
 ```console
 $ ./blood-grex cat car cart
-^ca(?:t|rt?)$
+^ca(?:rt?|t)$
 $ printf 'a.b\na.c\n' | ./blood-grex
 ^a\.[bc]$
 $ ./blood-grex -d v1.22 v3.44
@@ -29,31 +29,43 @@ Pass examples as arguments or pipe one example per line. Arguments take preceden
 - `-h` prints help. `-V` prints the version.
 - Exit codes are 0 for success, 1 for an I/O or encoding failure, and 2 for incorrect usage.
 
-## When speed costs space
+## How small is the pattern?
 
-![With 86 package names, generation took 0.76 ms with blood-grex and 25.95 ms with grex.](docs/benchmark.png)
+![The regex for 1,000 names with a shared suffix takes 29 bytes, down from 20,556 in the previous Blood build.](docs/benchmark.png)
 
-The generator sorts the examples and builds a prefix tree. Branches become alternatives, adjacent characters can share a class, and a word that ends inside a longer word makes the rest optional. Duplicates and input order do not affect the result.
+Give the tool `0000-production-worker` through `0999-production-worker` and it prints one expression.
 
-The trade-off is at the **end** of a word. If 1,000 strings end in `-production-worker`, this implementation repeats that suffix. [grex](https://github.com/pemistahl/grex) can factor it out.
-
-| Examples | Generation, Blood / grex | Pattern bytes, Blood / grex |
-|---|---:|---:|
-| 10 short literals | 0.94 / 2.10 ms | 56 / 55 |
-| 86 installed python-* package names | 0.76 / 25.95 ms | 818 / 812 |
-| 1,000 numbers with a shared suffix | 3.56 / 70.39 ms | 20,556 / 38 |
-| 10,000 sequential task IDs | 2.26 / 50.00 ms | 7,561 / 29 |
-
-These are median process times on CachyOS, Core i7-13620H, against grex 1.4.6. Both read the same lines from stdin. The package-name case used 16 alternating pairs and the others used 24. Every pattern accepted its examples and rejected the generated near misses with Python’s `re.fullmatch`. The times exclude compiling and using the regex. For the shared suffix, compiling the Blood output in Python took another 10.69 ms, versus 0.03 ms for grex.
-
-To try the shared-suffix case, run each command with the same input.
-
-```sh
-seq -f '%04g-production-worker' 0 999 | ./blood-grex | wc -c
-seq -f '%04g-production-worker' 0 999 | grex - | wc -c
+```text
+^0[0-9]{3}-production-worker$
 ```
 
-The counts include a trailing newline. Subtract one for the pattern alone.
+The leading zero matters. The example set stops at 0999, so `1000-production-worker` must fail. The generator sorts the examples and merges states that accept the same endings. It can then share prefixes and suffixes and shorten repeated characters or classes. Duplicates and input order do not change the pattern.
+
+To try it, run these from the repository root.
+
+```sh
+seq -f '%04g-production-worker' 0 999 | ./blood-grex
+seq -f '%04g-production-worker' 0 999 | grex -
+```
+
+## Measurements
+
+Each cell gives [grex 1.4.6](https://github.com/pemistahl/grex), the [previous Blood build](https://github.com/ruxir-ig/blood-grex/tree/2f15a37d3c5e5943c3ec663f1eb3557cf9b331fa) and the current build, in that order.
+
+| Examples | Generation, ms | Pattern bytes | Python compilation, ms |
+|---|---:|---:|---:|
+| Installed Python packages | 28.47 / 0.89 / 0.93 | 812 / 818 / 816 | 0.499 / 0.515 / 0.512 |
+| 10 short literals | 2.06 / 0.97 / 1.00 | 55 / 56 / 56 | 0.109 / 0.129 / 0.128 |
+| 1,000 IDs with a shared suffix | 68.95 / 3.66 / 1.17 | 38 / 20,556 / 29 | 0.071 / 10.410 / 0.027 |
+| 10,000 sequential IDs | 51.73 / 2.29 / 1.56 | 29 / 7,561 / 16 | 0.059 / 4.843 / 0.022 |
+| 366 sparse IDs | 23.55 / 1.52 / 1.02 | 1,560 / 6,021 / 1,364 | 1.169 / 3.296 / 1.046 |
+| 1,000 random build IDs | 891.42 / 1.93 / 1.98 | 8,770 / 8,567 / 8,554 | 5.831 / 5.627 / 5.637 |
+
+The shared-suffix pattern shrank from 20,556 bytes to 29. On the 86 installed `python-*` package names, generation took 0.93 ms here and 28.47 ms in grex. For inputs with few common endings, the extra planning can cost more than it saves. In these runs, generation was 2–5% slower than the previous Blood version on package names, short literals and random IDs. Repeated groups such as `ababab` are left as literals.
+
+All commands read the same lines from stdin. Generation includes process startup. Pattern sizes exclude the final newline. I measured 36 rounds per case, 12 for the random IDs, with three warmups and all six program orders equally represented. The machine ran CachyOS on a Core i7-13620H. The compilation column measures 13 separate cache-cleared runs in Python 3.14.
+
+All patterns passed `re.fullmatch` checks on 12,462 positive and 64,479 negative inputs per generator. Separate randomized tests checked 125,292 probes across 180 patterns, including Unicode and digit generalization.
 
 ## Using the pattern
 
@@ -61,7 +73,7 @@ Use a Unicode-aware engine such as Python, Perl, PCRE2 in UTF mode, Rust regex, 
 
 - In Python, use `re.fullmatch` because `$` alone may accept a final newline. Perl and PCRE2 also allow a final newline before `$`. Use `\z` there for a strict end.
 - Text is compared by code point, without Unicode normalization. Long sequences of nested prefixes can exceed an engine’s nesting limit.
-- For repetition detection, word classes, case folding, or shorter output on repeated suffixes, use grex.
+- Use grex for word classes or case folding. Pattern size depends on the example set.
 
 The tests run seeded examples and near misses. Installed copies of Node.js, Perl, ripgrep and pcre2grep add cross-engine checks.
 
