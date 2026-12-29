@@ -56,8 +56,8 @@ pub fn main() -> u8 {
 }
 
 /// Everything the program prints on stdout.
-priv fn run() -> str needs { std.sys.Env, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
-    let examples: Vec<str> = []
+priv fn run() -> std.bytes.Bytes needs { std.sys.Env, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let arguments: Vec<str> = []
     let digits = false
     let options = true
     let i: u64 = 0
@@ -65,28 +65,31 @@ priv fn run() -> str needs { std.sys.Env, std.sys.Stdio } fails { Refusal, std.s
         i = i + 1
         let arg = decode(raw, "argument $i")?
         if !options || arg == "-" || !arg.starts_with("-") {
-            examples.push(arg)
+            arguments.push(arg)
         } else if arg == "--" {
             options = false
         } else if arg == "-d" || arg == "--digits" {
             digits = true
         } else if arg == "-h" || arg == "--help" {
-            return HELP
+            return std.bytes.Bytes.from_vec(std.bytes.of_str(HELP))
         } else if arg == "-V" || arg == "--version" {
-            return VERSION
+            return std.bytes.Bytes.from_vec(std.bytes.of_str(VERSION))
         } else {
             fail usage("unknown option '$arg'; put -- before examples that start with -")
         }
     }
-    if examples.is_empty() {
+    let regex = if !arguments.is_empty() {
+        // An argument can hold a newline, but never a NUL.
+        regex_for(std.text.join(arguments, "\0"), "\0", digits)
+    } else {
         let input = decode(std.sys.Stdio.read_all_bytes(std.u64.MAX)?, "standard input")?
         if input.is_empty() { fail usage("no examples given") }
-        examples = input.split("\n")
         // A final newline ends the last example instead of starting another.
-        if input.ends_with("\n") { examples.truncate(examples.len() - 1) }
+        let end = if input.ends_with("\n") { input.len() - 1 } else { input.len() }
+        regex_for(input[..end], "\n", digits)
     }
-    let regex = regex_for(examples, digits)
-    "$regex\n"
+    regex.push_byte('\n')
+    regex
 }
 
 priv fn decode(raw: [u8], source: str) -> str fails { Refusal } {

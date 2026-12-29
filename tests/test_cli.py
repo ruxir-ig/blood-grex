@@ -1,4 +1,5 @@
 """Run from the repository root with python3 -B tests/test_cli.py."""
+import itertools
 import json
 import os
 from pathlib import Path
@@ -16,11 +17,15 @@ EXACT = [
     (["foo", "foobar"], "^foo(?:bar)?$"), (["a", "ab"], "^ab?$"),
     (["cat", "dog"], "^(?:cat|dog)$"), (["", "a"], "^a?$"),
     (list("abc"), "^[a-c]$"), (["a.b"], r"^a\.b$"),
-    (["cat", "bat"], "^(?:bat|cat)$"),
+    (["cat", "bat"], "^[bc]at$"), (["walking", "talking"], "^[tw]alking$"),
+    (["cats", "dogs"], "^(?:cat|dog)s$"), (["foo-next", "bar-next", "x"], "^(?:(?:bar|foo)-next|x)$"),
+    (["foo-new", "bar-new", "x"], "^(?:bar-new|foo-new|x)$"),
+    (["a", "aa"], "^aa?$"), (["", "a", "aa", "aaa"], "^a{0,3}$"), (["ab", "aab", "aaab"], "^a{1,3}b$"),
+    (["aaaa"], "^aaaa$"), (["a" * 40], "^a{40}$"), (["." * 4], r"^\.{4}$"),
     (["\n\r\t"], r"^\n\r\t$"), (["é中😀٣"], "^é中😀٣$"),
 ]
 DIGITS = [(["v1.22", "v3.44"], r"^v[0-9]\.[0-9]{2}$"),
-          (["1", "12"], "^[0-9][0-9]?$"), (["٣2"], "^٣[0-9]$"),
+          (["1", "12"], "^[0-9]{1,2}$"), (["1", "123"], "^[0-9](?:[0-9]{2})?$"), (["٣2"], "^٣[0-9]$"),
           ([".", "/", "7", ":"], r"^[\./0-9:]$")]
 
 
@@ -42,6 +47,18 @@ def cases():
         if i not in (9, 10, 13):
             yield [chr(i)], False, None
     rng = random.Random(7201)
+    # Sets with much to share: products of a few parts with holes, number ranges and repeats.
+    for n in range(60):
+        parts = [["".join(rng.choices("abx1é-.]", k=rng.randrange(4))) for _ in range(rng.randint(1, 3))]
+                 for _ in range(rng.randint(2, 4))]
+        words = sorted({"".join(p) for p in itertools.product(*parts)})
+        products = rng.sample(words, rng.randint((len(words) + 1) // 2, len(words)))
+        low = rng.randrange(120)
+        numbers = [f"{i:{rng.choice(['', '03'])}}{rng.choice(['', '.t', '.tar'])}"
+                   for i in range(low, low + rng.randint(1, 25))]
+        repeats = ["é" * i + rng.choice(["", "b", "ab"]) for i in rng.sample(range(14), 5)]
+        for digits in (False, True):
+            yield (products, numbers, repeats)[n % 3], digits, None
     alphabet = "aaZ09٣é中😀😁́.^$*?()[]-\\|&~ \t\r"
     for _ in range(220):
         words = ["".join(rng.choices(alphabet, k=rng.randrange(8)))
@@ -197,7 +214,8 @@ for my $row (@{decode_json(<STDIN>)}) {
 
     @unittest.skipUnless(shutil.which("pcre2grep"), "pcre2grep unavailable")
     def test_pcre2(self):
-        self.check_grep(["pcre2grep", "-u", "-M", "-a", "-o1", "-e"], 16)
+        # With -M, a buffer smaller than the input can end inside a character, which is an error.
+        self.check_grep(["pcre2grep", "--buffer-size=4M", "-u", "-M", "-a", "-o1", "-e"], 16)
 
     def check_grep(self, command, size):
         # Frame each candidate with an ID and a private-use delimiter. Replace
@@ -218,6 +236,39 @@ for my $row (@{decode_json(<STDIN>)}) {
             if got != want:
                 bad = next(iter(set(got) ^ set(want)), "0")
                 self.fail((start, records[int(bad)], bad in want))
+
+    def test_shared_endings(self):
+        rng = random.Random(366)
+        sparse = [f"{i:04}.audit.log" for i in rng.sample(range(5000), 366)]
+        for words, expected in [
+                ([f"{i:04}-production-worker" for i in range(1000)], "^0[0-9]{3}-production-worker$"),
+                ([f"task-{i:05}" for i in range(10000)], "^task-0[0-9]{4}$"),
+                ([f"p{i}.html" for i in range(1, 1000)], r"^p[1-9][0-9]{0,2}\.html$"),
+                (sparse, None)]:
+            p = pattern([], "\n".join(words).encode())
+            if expected:
+                self.assertEqual(p, expected)
+            else:
+                self.assertEqual(p.count("audit"), 1)
+            rx = compile_pattern(p)
+            known = set(words)
+            for s in {t for w in words for t in (w, w[1:], w[:-1], "9" + w[1:], w + "0")}:
+                self.assertEqual(bool(rx.search(s)), s in known, s)
+
+    def test_nesting_and_repeat_limits(self):
+        # Ever longer endings must not nest beyond what engines accept.
+        tail = "abcdefghij" * 40
+        words = [chr(0x4e00 + i) + tail[-i:] for i in range(1, 400)]
+        p = pattern([], "\n".join(words).encode())
+        rx = compile_pattern(p)
+        for s in words:
+            self.assertTrue(rx.search(s))
+            self.assertIsNone(rx.search(s[:-1] + "!"))
+        depths = itertools.accumulate((c == "(") - (c == ")") for c in p)
+        self.assertLessEqual(max(depths), 30)
+        rx = compile_pattern(pattern([], "\n".join("a" * i for i in range(1, 3001)).encode()))
+        self.assertEqual([bool(rx.search("a" * i)) for i in (0, 1, 2999, 3000, 3001)],
+                         [False, True, True, True, False])
 
     def test_scale(self):
         words = [f"word{i:04}" for i in range(5000)]

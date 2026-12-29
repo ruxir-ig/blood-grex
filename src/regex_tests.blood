@@ -1,27 +1,40 @@
 namespace blood_grex
 
 test "literals share their prefixes" {
-    assert regex_for(["foobar", "foobaz"], false) == r"^fooba[rz]$"
-    assert regex_for(["foobar", "foo"], false) == r"^foo(?:bar)?$"
-    assert regex_for(["dog", "cat", "dog"], false) == r"^(?:cat|dog)$"
-    assert regex_for(["a", "bc", "bd"], false) == r"^(?:a|b[cd])$"
+    assert regex_for("foobar foobaz", " ", false).to_str()? == r"^fooba[rz]$"
+    assert regex_for("foobar foo", " ", false).to_str()? == r"^foo(?:bar)?$"
+    assert regex_for("dog cat dog", " ", false).to_str()? == r"^(?:cat|dog)$"
+    assert regex_for("a bc bd", " ", false).to_str()? == r"^(?:a|b[cd])$"
+}
+
+test "endings are shared when that is shorter" {
+    assert regex_for("cats dogs", " ", false).to_str()? == r"^(?:cat|dog)s$"
+    assert regex_for("foo-next bar-next x", " ", false).to_str()? == r"^(?:(?:bar|foo)-next|x)$"
+    assert regex_for("foo-new bar-new x", " ", false).to_str()? == r"^(?:bar-new|foo-new|x)$"
+    assert regex_for("1.log 12.log 2.log 22.log", " ", false).to_str()? == r"^[12]2?\.log$"
+}
+
+test "repeats become counts when that is shorter" {
+    assert regex_for("aaaa", " ", false).to_str()? == r"^aaaa$"
+    assert regex_for("aaaaaab", " ", false).to_str()? == r"^a{6}b$"
+    assert regex_for("a aa aaa", " ", false).to_str()? == r"^a{1,3}$"
 }
 
 test "the empty example makes the rest optional" {
-    assert regex_for([""], false) == r"^$"
-    assert regex_for(["", "a"], false) == r"^a?$"
-    assert regex_for(["", "ab"], false) == r"^(?:ab)?$"
+    assert regex_for("", " ", false).to_str()? == r"^$"
+    assert regex_for(" a", " ", false).to_str()? == r"^a?$"
+    assert regex_for(" ab", " ", false).to_str()? == r"^(?:ab)?$"
 }
 
 test "syntax and control characters are escaped" {
-    assert regex_for([r"\^$.|?*+()[]{}-"], false) == r"^\\\^\$\.\|\?\*\+\(\)\[\]\{\}-$"
-    assert regex_for(["-", "]", "^", "é"], false) == r"^[\-\]\^é]$"
-    assert regex_for(["\n\t\r"], false) == r"^\n\t\r$"
+    assert regex_for(r"\^$.|?*+()[]{}-", " ", false).to_str()? == r"^\\\^\$\.\|\?\*\+\(\)\[\]\{\}-$"
+    assert regex_for("- ] ^ é", " ", false).to_str()? == r"^[\-\]\^é]$"
+    assert regex_for("\n\t\r", " ", false).to_str()? == r"^\n\t\r$"
 }
 
 test "digits generalise only on request, at fixed lengths" {
-    assert regex_for(["v1.22", "v3.44"], false) == r"^v(?:1\.22|3\.44)$"
-    assert regex_for(["v1.22", "v3.44"], true) == r"^v[0-9]\.[0-9]{2}$"
-    assert regex_for(["1", "12"], true) == r"^[0-9][0-9]?$"
-    assert regex_for([".", "/", "7", "x"], true) == r"^[\./0-9x]$"
+    assert regex_for("v1.22 v3.44", " ", false).to_str()? == r"^v(?:1\.22|3\.44)$"
+    assert regex_for("v1.22 v3.44", " ", true).to_str()? == r"^v[0-9]\.[0-9]{2}$"
+    assert regex_for("1 12", " ", true).to_str()? == r"^[0-9]{1,2}$"
+    assert regex_for(". / 7 x", " ", true).to_str()? == r"^[\./0-9x]$"
 }

@@ -1,189 +1,230 @@
 namespace blood_grex
 
-/// A trie node, labelled with the character on the edge that leads to it. Nodes live in one
-/// `Vec`, and `children` holds indices into it.
-priv struct Node {
-    char: u32
-    terminal: bool = false
-    children: Vec<u64> = []
-}
-
-/// What is left to print. `Visit` prints a node's subtree, `Enter` its own character first.
-priv enum Step {
-    Visit(u64),
-    Enter(u64),
-    Text(str),
-}
-
-/// Regex text plus the length of a digit run that has not been printed yet.
-priv struct Output {
-    text: str = ""
-    digits: u64 = 0
-}
-
-/// Builds one anchored regex that matches exactly `examples`. With `digits`, every ASCII digit
-/// in the examples stands for any ASCII digit, so only the lengths of digit runs are kept.
-pub fn regex_for(examples: Vec<str>, digits: bool) -> str {
+/// Builds one anchored regex that matches exactly the examples in `text`, which `separator`
+/// divides. With `digits`, every ASCII digit in them stands for any ASCII digit, so only the
+/// lengths of digit runs are kept.
+pub fn regex_for(text: view str, move separator: str, digits: bool) -> std.bytes.Bytes {
     // Every generalised digit is stored as '0'. No other digit can occur then, so '0' is free to
     // mean "any digit" when `digits` is set.
-    let words = [if digits { mask_digits(word) } else { word.clone() } for word in examples]
-    // Sorting makes the output independent of argument order, and means a new word can only share
-    // the most recently added child of each node.
-    words.sort()
-    render(build_trie(words), digits)
+    let source = if digits { mask_digits(text) } else { text.to_owned() }
+    let words = source.split_views(move separator)
+    // Sorting makes the output independent of argument order.
+    words.sort_unstable()
+    let dfa = build_automaton(words)
+    print_pattern(plan(dfa, digits), dfa.root)
 }
 
-priv fn mask_digits(word: str) -> str {
-    let masked = std.text.with_capacity(word.len())
-    for c in word.chars() {
+priv fn mask_digits(text: view str) -> str {
+    let masked = std.text.with_capacity(text.len())
+    for c: u32 in text.chars() {
         masked.push_scalar(if c >= '0' && c <= '9' { '0' } else { c })
     }
     masked
 }
 
-priv fn build_trie(sorted_words: Vec<str>) -> Vec<Node> {
-    let nodes: Vec<Node> = [Node { char: 0 }]
-    for word in sorted_words {
-        let at: u64 = 0
-        for c in word.chars() {
-            let count = nodes[at].children.len()
-            // The root is nobody's child, so 0 means "no child yet".
-            let last = if count > 0 { nodes[at].children[count - 1] } else { 0 }
-            if last != 0 && nodes[last].char == c {
-                at = last
-            } else {
-                let next = nodes.len()
-                nodes.push(Node { char: c })
-                nodes[at].children.push(next)
-                at = next
-            }
-        }
-        nodes[at].terminal = true
-    }
-    nodes
+/// The regex text, plus a repeated atom that has not been printed yet. Holding it back lets
+/// equal neighbours join: `[0-9]`, `[0-9]` and `[0-9]?` become `[0-9]{2,3}`.
+priv struct Output {
+    text: std.bytes.Bytes = std.bytes.Bytes.new()
+    atom: Atom = Atom.Char(0)
+    least: u64 = 0
+    most: u64 = 0
 }
 
-/// Walks the trie with an explicit stack, so a long example cannot exhaust the call stack.
-priv fn render(nodes: Vec<Node>, digits: bool) -> str {
+/// What is left to print.
+@derive(Copy)
+priv enum Step {
+    /// Everything from one state to another.
+    Path { from: u32, stop: u32 },
+    Branch(u32),
+    Or,
+    Close { optional: bool },
+}
+
+/// Uses an explicit stack, so deeply nested examples cannot exhaust the call stack.
+priv fn print_pattern(plan: Plan, root: u64) -> std.bytes.Bytes {
     let out = Output {}
-    out.push("^")
-    let todo: Vec<Step> = [.Visit(0)]
+    out.text.push_byte('^')
+    let todo: Vec<Step> = [.Path { from: root.to_u32(), stop: SINK.to_u32() }]
     while !todo.is_empty() {
         let step = todo.pop() ?? break
-        match move step {
-            .Text(text) => out.push(text),
-            .Enter(at) => {
-                out.push_char(nodes[at].char, digits)
-                todo.push(.Visit(at))
+        match step {
+            .Path { from, stop } => {
+                let at = from
+                while at != stop {
+                    // Skip the general case for a character that cannot join a repeat.
+                    let plain = plan.parts[at.to_u64()]
+                    let after = plan.next[at.to_u64()]
+                    let follower = plan.parts[after.to_u64()]
+                    if out.most == 0 && follower != plain && follower < FORK && is_plain(plain, plan.digits) {
+                        out.text.push_byte(plain.to_u8())
+                        at = after
+                        continue
+                    }
+                    let part = plan.part(at.to_u64())
+                    at = plan.next[at.to_u64()]
+                    if part is .Group { .. } {
+                        if at != stop { todo.push(.Path { from: at, stop }) }
+                        out.part(plan, part, mut todo)
+                        break
+                    }
+                    out.part(plan, part, mut todo)
+                }
             },
-            .Visit(at) => visit(nodes, at, digits, mut out, mut todo),
+            .Branch(i) => {
+                let branch = plan.branches[i.to_u64()]
+                todo.push(.Path { from: branch.from, stop: branch.stop })
+                out.part(plan, branch.head, mut todo)
+            },
+            .Or => {
+                out.flush(plan)
+                out.text.push_byte('|')
+            },
+            .Close { optional } => {
+                out.flush(plan)
+                out.text.push_byte(')')
+                if optional { out.text.push_byte('?') }
+            },
         }
     }
-    out.push("$$")
+    out.flush(plan)
+    out.text.push_byte('$')
     out.text
 }
 
-priv fn visit(nodes: Vec<Node>, at: u64, digits: bool, mut out: Output, mut todo: Vec<Step>) {
-    let children = nodes[at].children.view_of()
-    let leaves = [nodes[child].char for child in children if nodes[child].children.is_empty()]
-    let branches = [child for child in children if !nodes[child].children.is_empty()]
-    // A word that ends here makes everything below it optional.
-    let optional = nodes[at].terminal && !children.is_empty()
-
-    if branches.is_empty() {
-        // Keep the `?` off a preceding `[0-9]{n}`, where it would mean "lazy".
-        if optional { out.flush_digits() }
-        out.push_one_of(leaves, digits)
-        if optional { out.push("?") }
-        return
-    }
-    if branches.len() == 1 && leaves.is_empty() && !optional {
-        todo.push(.Enter(branches[0]))
-        return
-    }
-
-    out.push("(?:")
-    out.push_one_of(leaves, digits)
-    todo.push(.Text(if optional { ")?" } else { ")" }))
-    // Last in, first out: push the branches backwards.
-    let i = branches.len()
-    while i > 0 {
-        i = i - 1
-        todo.push(.Enter(branches[i]))
-        if i > 0 || !leaves.is_empty() { todo.push(.Text("|")) }
+/// Prints an atom, or opens a group and schedules the rest of it.
+priv fn Output.part(mut out: Output, plan: Plan, part: Part, mut todo: Vec<Step>) {
+    match part {
+        .One(atom) => out.repeat(plan, atom, 1, 1),
+        .UpTo { atom, most } => out.repeat(plan, atom, 0, most.to_u64()),
+        .Group { first, count, optional } => {
+            out.flush(plan)
+            out.text.push_str("(?:")
+            todo.push(.Close { optional })
+            // Last in, first out: push the branches backwards.
+            let i = first + count
+            while i > first {
+                i = i - 1
+                todo.push(.Branch(i))
+                if i > first { todo.push(.Or) }
+            }
+        },
     }
 }
 
-priv fn Output.push(mut out: Output, text: str) {
-    out.flush_digits()
-    out.text.push(text)
+/// `atom`, at least `least` and at most `most` times.
+priv fn Output.repeat(mut out: Output, plan: Plan, atom: Atom, least: u64, most: u64) {
+    if out.most + most > MAX_REPEAT || !plan.is_same(out.atom, atom) {
+        out.flush(plan)
+        out.atom = atom
+    }
+    out.least = out.least + least
+    out.most = out.most + most
 }
 
-priv fn Output.flush_digits(mut out: Output) {
-    if out.digits > 0 { out.text.push("[0-9]") }
-    if out.digits > 1 { out.text.push("{${out.digits}}") }
-    out.digits = 0
-}
-
-/// One character outside a class. Digits are only counted, so neighbours join into `[0-9]{n}`.
-priv fn Output.push_char(mut out: Output, c: u32, digits: bool) {
-    if digits && c == '0' {
-        out.digits = out.digits + 1
+/// Prints the held back atom, spelled out unless a count is shorter.
+priv fn Output.flush(mut out: Output, plan: Plan) {
+    if out.most == 0 { return }
+    if out.most == 1 && out.least == 1 {
+        out.push_atom(plan)
+        out.least = 0
+        out.most = 0
         return
     }
-    out.flush_digits()
-    push_escaped(mut out.text, c, r"\^$.|?*+()[]{}")
+    let width = plan.atom_width(out.atom)
+    let spare = out.most - out.least
+    // `aa?` has no counterpart for more than one optional repeat, and `{2}` takes three bytes.
+    let spelled = out.most * width + spare
+    let counted = spare > 1 || spelled > width + count_width(out.least, out.most)
+    for _ in 0..if counted { 1 } else { out.most } { out.push_atom(plan) }
+    if counted {
+        out.text.push_byte('{')
+        out.text.push_u64(out.least)
+        if spare > 0 {
+            out.text.push_byte(',')
+            out.text.push_u64(out.most)
+        }
+        out.text.push_byte('}')
+    } else if spare == 1 {
+        out.text.push_byte('?')
+    }
+    out.least = 0
+    out.most = 0
 }
 
-/// Any one of `chars`, which are sorted and distinct: nothing, a character, or a class.
-priv fn Output.push_one_of(mut out: Output, chars: Vec<u32>, digits: bool) {
-    if chars.is_empty() { return }
-    if chars.len() == 1 {
-        out.push_char(chars[0], digits)
-        return
+/// Length of `{3}` or `{1,3}`.
+priv fn count_width(least: u64, most: u64) -> u64 {
+    if least == most { 2 + digit_count(least) } else { 3 + digit_count(least) + digit_count(most) }
+}
+
+priv fn digit_count(n: u64) -> u64 { if n < 10 { 1 } else { 1 + digit_count(n / 10) } }
+
+priv fn Output.push_atom(mut out: Output, plan: Plan) {
+    match out.atom {
+        .Char(c) => {
+            if plan.digits && c == '0' { out.text.push_str("[0-9]") } else { push_escaped(mut out.text, c, false) }
+        },
+        .Class { start, end } => out.text.push_bytes(plan.class_text(start, end)),
     }
-    out.push("[")
+}
+
+/// A quick test that holds for most characters. Others may print as themselves too.
+fn is_plain(c: u32, digits: bool) -> bool {
+    (c >= 'a' && c <= 'z') || c == '-' || (c >= '0' && c <= '9' && !digits)
+}
+
+/// Length of the regex for `c`, as `Output.push_atom` prints it.
+fn char_width(c: u32, digits: bool) -> u64 {
+    if is_plain(c, digits) { return 1 }
+    if digits && c == '0' { return 5 }
+    let text = std.bytes.Bytes.new()
+    push_escaped(mut text, c, false)
+    text.len()
+}
+
+/// Appends a class for the characters of `edges`, which are sorted and distinct.
+fn push_class(mut text: std.bytes.Bytes, edges: [Edge], digits: bool) {
+    text.push_byte('[')
     let i: u64 = 0
-    while i < chars.len() {
-        if digits && chars[i] == '0' {
-            out.text.push("0-9")
+    while i < edges.len() {
+        let first = edges[i].char
+        if digits && first == '0' {
+            text.push_str("0-9")
             i = i + 1
             continue
         }
-        let end = i
-        while end + 1 < chars.len() && chars[end + 1] == chars[end] + 1 && !(digits && chars[end + 1] == '0') {
-            end = end + 1
+        let last = first
+        i = i + 1
+        while i < edges.len() && edges[i].char == last + 1 && !(digits && last + 1 == '0') {
+            last = last + 1
+            i = i + 1
         }
-        push_class_char(mut out.text, chars[i])
-        if end > i + 1 { out.text.push("-") }
-        if end > i { push_class_char(mut out.text, chars[end]) }
-        i = end + 1
+        push_escaped(mut text, first, true)
+        if last > first + 1 { text.push_byte('-') }
+        if last > first { push_escaped(mut text, last, true) }
     }
-    out.text.push("]")
+    text.push_byte(']')
 }
 
-priv fn push_class_char(mut text: str, c: u32) { push_escaped(mut text, c, r"\^$.|?*+()[]{}-") }
-
-/// Appends `c`, with a backslash if it is in `special`. Control characters become escapes, which
-/// keeps the regex on one line.
-priv fn push_escaped(mut text: str, c: u32, special: str) {
-    if c == '\n' {
-        text.push(r"\n")
-    } else if c == '\r' {
-        text.push(r"\r")
-    } else if c == '\t' {
-        text.push(r"\t")
-    } else if c < 0x20 || (c >= 0x7f && c < 0xa0) {
-        let hex = "0123456789abcdef"
-        let high = (c / 16).to_u64()
-        let low = (c % 16).to_u64()
-        text.push(r"\x")
-        text.push(hex[high..high + 1])
-        text.push(hex[low..low + 1])
-    } else {
-        for s in special.chars() {
-            if s == c { text.push(r"\") }
-        }
-        text.push_scalar(c)
+/// Appends `c`, with a backslash if it is regex syntax. A dash is syntax only inside a class.
+/// Control characters become escapes, which keeps the regex on one line.
+priv fn push_escaped(mut text: std.bytes.Bytes, c: u32, in_class: bool) {
+    match c {
+        '\n' => text.push_str(r"\n"),
+        '\r' => text.push_str(r"\r"),
+        '\t' => text.push_str(r"\t"),
+        '\\' | '^' | '$' | '.' | '|' | '?' | '*' | '+' | '(' | ')' | '[' | ']' | '{' | '}' => {
+            text.push_byte('\\')
+            text.push_byte(c.to_u8())
+        },
+        '-' => text.push_str(if in_class { r"\-" } else { "-" }),
+        _ => {
+            if c < 0x20 || (c >= 0x7f && c < 0xa0) {
+                text.push_str(r"\x")
+                text.push_hex(c.to_u64(), 2, .Lower)
+            } else {
+                let _ = text.push_scalar(c)
+            }
+        },
     }
 }
