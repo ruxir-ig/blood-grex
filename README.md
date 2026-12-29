@@ -13,7 +13,7 @@ $ ./blood-grex -d v1.22 v3.44
 
 ## Build and run
 
-Use Blood 0.0.25, Clang 16 or later and Make. The test suite also needs Python 3.
+Use Blood 0.0.25, Clang 16 or later and Make. The test suite also needs Python 3. With `ld.lld` installed, you can opt into link-time optimization with `make build LTO=full`.
 
 ```sh
 make build
@@ -31,41 +31,35 @@ Pass examples as arguments or pipe one example per line. Arguments take preceden
 
 ## How small is the pattern?
 
-![The regex for 1,000 names with a shared suffix takes 29 bytes, down from 20,556 in the previous Blood build.](docs/benchmark.png)
-
-Give the tool `0000-production-worker` through `0999-production-worker` and it prints one expression.
-
-```text
+```console
+$ ./blood-grex ab xab yyab
+^(?:x|yy)?ab$
+$ seq -f '%04g-production-worker' 0 999 | ./blood-grex
 ^0[0-9]{3}-production-worker$
 ```
 
-The leading zero matters. The example set stops at 0999, so `1000-production-worker` must fail. The generator sorts the examples and merges states that accept the same endings. It can then share prefixes and suffixes and shorten repeated characters or classes. Duplicates and input order do not change the pattern.
+The first pattern makes the prefix optional and writes `ab` once. The second matches exactly 1,000 IDs. Its leading zero rules out `1000-production-worker`. The generator sorts examples and merges states with identical endings. Repeated groups like `ababab` are still spelled out.
 
-To try it, run these from the repository root.
+## Generation time and output size
 
-```sh
-seq -f '%04g-production-worker' 0 999 | ./blood-grex
-seq -f '%04g-production-worker' 0 999 | grex -
-```
+![blood-grex. 42.6% less time to turn 200,000 IDs into a regex. Median generation time. Current Blood 56.94 ms, Previous Blood 99.25 ms. Peak memory dropped from 55.7 to 30.8 MiB. 16 pairs  /  random IDs.](docs/benchmark.png)
 
-## Measurements
+On 200,000 generated IDs, median generation time fell from 99.25 to 56.94 ms across 16 pairs. Peak RSS went from 55.7 to 30.8 MiB. For small inputs, launching the process accounts for much of the time. The current `--version` command alone took 0.772 ms.
 
-Each cell gives [grex 1.4.6](https://github.com/pemistahl/grex), the [previous Blood build](https://github.com/ruxir-ig/blood-grex/tree/2f15a37d3c5e5943c3ec663f1eb3557cf9b331fa) and the current build, in that order.
+Each cell lists [grex 1.4.6](https://github.com/pemistahl/grex), previous Blood and current Blood, in order. Generation includes startup. Pattern sizes exclude the trailing newline.
 
-| Examples | Generation, ms | Pattern bytes | Python compilation, ms |
+| Workload | Generation, ms | Pattern bytes | Python compile, ms |
 |---|---:|---:|---:|
-| Installed Python packages | 28.47 / 0.89 / 0.93 | 812 / 818 / 816 | 0.499 / 0.515 / 0.512 |
-| 10 short literals | 2.06 / 0.97 / 1.00 | 55 / 56 / 56 | 0.109 / 0.129 / 0.128 |
-| 1,000 IDs with a shared suffix | 68.95 / 3.66 / 1.17 | 38 / 20,556 / 29 | 0.071 / 10.410 / 0.027 |
-| 10,000 sequential IDs | 51.73 / 2.29 / 1.56 | 29 / 7,561 / 16 | 0.059 / 4.843 / 0.022 |
-| 366 sparse IDs | 23.55 / 1.52 / 1.02 | 1,560 / 6,021 / 1,364 | 1.169 / 3.296 / 1.046 |
-| 1,000 random build IDs | 891.42 / 1.93 / 1.98 | 8,770 / 8,567 / 8,554 | 5.831 / 5.627 / 5.637 |
+| 86 package names | 29.792 / 0.882 / 0.815 | 812 / 816 / 816 | 0.523 / 0.517 / 0.519 |
+| 10 literals | 1.905 / 0.900 / 0.899 | 55 / 56 / 56 | 0.185 / 0.143 / 0.129 |
+| 1,000 IDs with a shared suffix | 70.164 / 1.193 / 0.911 | 38 / 29 / 29 | 0.032 / 0.027 / 0.027 |
+| 10,000 sequential IDs | 48.209 / 1.449 / 1.280 | 29 / 16 / 16 | 0.037 / 0.039 / 0.022 |
+| 366 sparse IDs | 25.699 / 0.989 / 0.888 | 1,560 / 1,364 / 1,364 | 1.188 / 1.051 / 1.048 |
+| 1,000 random IDs | 889.774 / 1.869 / 1.400 | 8,770 / 8,554 / 8,554 | 5.787 / 5.605 / 5.643 |
 
-The shared-suffix pattern shrank from 20,556 bytes to 29. On the 86 installed `python-*` package names, generation took 0.93 ms here and 28.47 ms in grex. For inputs with few common endings, the extra planning can cost more than it saves. In these runs, generation was 2–5% slower than the previous Blood version on package names, short literals and random IDs. Repeated groups such as `ababab` are left as literals.
+The commands read identical lines on stdin. Medians cover 36 rounds per set, 12 for random IDs, and 13 Python compilations with the cache cleared each time. Each generator passed 12,462 positive and 64,479 negative full-match checks. Separate tests ran 125,292 probes across 180 patterns. The large timing case used a sample of 4,096 positive IDs plus near misses for validation.
 
-All commands read the same lines from stdin. Generation includes process startup. Pattern sizes exclude the final newline. I measured 36 rounds per case, 12 for the random IDs, with three warmups and all six program orders equally represented. The machine ran CachyOS on a Core i7-13620H. The compilation column measures 13 separate cache-cleared runs in Python 3.14.
-
-All patterns passed `re.fullmatch` checks on 12,462 positive and 64,479 negative inputs per generator. Separate randomized tests checked 125,292 probes across 180 patterns, including Unicode and digit generalization.
+Measurements include the [starting build](https://github.com/ruxir-ig/blood-grex/tree/77885fdc60fd93965c8b96b9ed9257784dd8449d) and the updated build on a Core i7-13620H running CachyOS and Blood 0.0.25. See [five optimization rounds](bench/rounds.md) for the changes and rejected experiments.
 
 ## Using the pattern
 
