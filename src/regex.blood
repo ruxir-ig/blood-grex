@@ -271,14 +271,20 @@ fn push_class(mut text: std.bytes.Bytes, edges: [Edge], digits: bool) {
     text.push_byte(']')
 }
 
-/// Appends `c`, with a backslash if it is regex syntax. A dash is syntax only inside a class.
-/// Control characters become escapes, which keeps the regex on one line.
+/// Appends `c`, with a backslash if it is regex syntax. A dash is syntax only inside a class, and
+/// `.?*+` only outside. The rest is escaped in both, so that a class also works in Perl source and
+/// under the `v` flag of JavaScript. Control characters become escapes, which keeps the regex on
+/// one line.
 priv fn push_escaped(mut text: std.bytes.Bytes, c: u32, in_class: bool) {
     match c {
         '\n' => text.push_str(r"\n"),
         '\r' => text.push_str(r"\r"),
         '\t' => text.push_str(r"\t"),
-        '\\' | '^' | '$' | '.' | '|' | '?' | '*' | '+' | '(' | ')' | '[' | ']' | '{' | '}' => {
+        '.' | '?' | '*' | '+' => {
+            if !in_class { text.push_byte('\\') }
+            text.push_byte(c.to_u8())
+        },
+        '\\' | '^' | '$' | '|' | '(' | ')' | '[' | ']' | '{' | '}' => {
             text.push_byte('\\')
             text.push_byte(c.to_u8())
         },

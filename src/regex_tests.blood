@@ -14,6 +14,11 @@ test "endings are shared when that is shorter" {
     assert regex_for("1.log 12.log 2.log 22.log", " ", false).to_str()? == r"^[12]2?\.log$"
 }
 
+test "exits that lead to a state with all the others become its optional prefix" {
+    assert regex_for("ab xab yyab", " ", false).to_str()? == r"^(?:x|yy)?ab$"
+    assert regex_for("a b xa xb yya yyb", " ", false).to_str()? == r"^(?:x|yy)?[ab]$"
+}
+
 test "repeats become counts when that is shorter" {
     assert regex_for("aaaa", " ", false).to_str()? == r"^aaaa$"
     assert regex_for("aaaaaab", " ", false).to_str()? == r"^a{6}b$"
@@ -29,6 +34,7 @@ test "the empty example makes the rest optional" {
 test "syntax and control characters are escaped" {
     assert regex_for(r"\^$.|?*+()[]{}-", " ", false).to_str()? == r"^\\\^\$\.\|\?\*\+\(\)\[\]\{\}-$"
     assert regex_for("- ] ^ é", " ", false).to_str()? == r"^[\-\]\^é]$"
+    assert regex_for(". ? * + $ (", " ", false).to_str()? == r"^[\$\(*+.?]$"
     assert regex_for("\n\t\r", " ", false).to_str()? == r"^\n\t\r$"
 }
 
@@ -36,7 +42,7 @@ test "digits generalise only on request, at fixed lengths" {
     assert regex_for("v1.22 v3.44", " ", false).to_str()? == r"^v(?:1\.22|3\.44)$"
     assert regex_for("v1.22 v3.44", " ", true).to_str()? == r"^v[0-9]\.[0-9]{2}$"
     assert regex_for("1 12", " ", true).to_str()? == r"^[0-9]{1,2}$"
-    assert regex_for(". / 7 x", " ", true).to_str()? == r"^[\./0-9x]$"
+    assert regex_for(". / 7 x", " ", true).to_str()? == r"^[./0-9x]$"
 }
 
 test "words part between characters, not inside them" {

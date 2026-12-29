@@ -186,28 +186,20 @@ priv fn Automaton.grow(mut dfa: Automaton) {
     dfa.slots = slots
 }
 
-/// The state that `fork` would be without its edges `from..to`, whose hashes sum to `removed`.
-/// The sink if there is none. Both forks must have their edges sorted by target.
-fn Automaton.find_rest(dfa: Automaton, fork: Fork, from: u64, to: u64, removed: u64) -> u32 {
-    let before = dfa.edges[fork.first.to_u64()..from]
-    let after = dfa.edges[to..(fork.first + fork.count).to_u64()]
-    let count = before.len() + after.len()
-    if count == 0 { return 0 }
-    if count == 1 && !fork.accepting {
-        return dfa.slots[dfa.find(if before.is_empty() { after[0] } else { before[0] })]
-    }
-    let hash = fork.hash.wrapping_sub(removed)
+/// The state that `fork` would be with only its edges before `end`, whose hashes sum to `hash`
+/// with the one for an accepting state. The sink if there is none. All forks up to this one must
+/// have their edges sorted by target.
+fn Automaton.find_prefix(dfa: Automaton, fork: Fork, end: u64, hash: u64) -> u32 {
+    let edges = dfa.edges[fork.first.to_u64()..end]
+    if edges.len() == 1 && !fork.accepting { return dfa.slots[dfa.find(edges[0])] }
     let slot = slot_of(hash, dfa.slots.len())
     while dfa.slots[slot] != 0 {
         let id = dfa.slots[slot]
         let part = dfa.parts[id.to_u64()]
-        // Only a lower id can be the target of an edge of `fork`, and only those are sorted.
+        // Only a lower id can follow `fork`, and only those have sorted edges.
         if part >= FORK && id < fork.id {
             let other = dfa.forks[(part - FORK).to_u64()]
-            if other.hash == hash && other.accepting == fork.accepting && other.count.to_u64() == count {
-                let edges = dfa.edges_of(other)
-                if edges[..before.len()] == before && edges[before.len()..] == after { return id }
-            }
+            if other.hash == hash && other.accepting == fork.accepting && dfa.edges_of(other) == edges { return id }
         }
         slot = (slot + 1) & (dfa.slots.len() - 1)
     }

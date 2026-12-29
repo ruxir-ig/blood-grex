@@ -94,27 +94,30 @@ priv fn Automaton.outline(mut dfa: Automaton, fork: Fork) -> Outline {
     let end = first + fork.count.to_u64()
     let own: [Edge] = dfa.edges.slice_mut(first, end)
     own.sort_unstable_by { a, b => if a.target == b.target { a.char.cmp(b.char) } else { a.target.cmp(b.target) } }
-    // Without a shared state, an optional fork runs to the end.
-    let join = if fork.accepting { 0 } else { dfa.edges[first].target }
-    let i = first
-    while i < end {
-        let from = i
-        let target = dfa.edges[from].target
-        let hash: u64 = 0
-        while i < end && dfa.edges[i].target == target {
-            hash = hash.wrapping_add(edge_hash(dfa.edges[i]))
-            i = i + 1
+    // If all words of some exits pass through a state that has exactly the other exits, those some
+    // are an optional prefix of it: `(?:[0-9]|x-)?\.html` instead of `\.html|[0-9]\.html|x-\.html`.
+    // The edges of that state lead below it and the other exits do not, so they come first here.
+    let through = dfa.edges[end - 1].target
+    let split = end - 1
+    let hash = fork.hash
+    while split > first {
+        hash = hash.wrapping_sub(edge_hash(dfa.edges[split]))
+        let target = dfa.edges[split - 1].target
+        if target != dfa.edges[split].target {
+            let rest = dfa.find_prefix(fork, split, hash)
+            if rest != 0 && meet(dfa.next, rest, through) == rest {
+                dfa.next[fork.id.to_u64()] = rest
+                return Outline { id: fork.id, first: split.to_u32(), end: end.to_u32(), optional: true }
+            }
+            // From here on, words of this exit must pass through the shared state too.
+            through = meet(dfa.next, through, target)
+            // Nothing but the end is left to share.
+            if through == 0 { break }
         }
-        // If one exit leads to a state that has all the other exits, the state is that exit made
-        // optional, followed by the shared state: `[0-9]?\.html` instead of `\.html|[0-9]\.html`.
-        let rest = dfa.find_rest(fork, from, i, hash)
-        // Only a state that every word through the exit passes will do.
-        if rest != 0 && meet(dfa.next, rest, target) == rest {
-            dfa.next[fork.id.to_u64()] = rest
-            return Outline { id: fork.id, first: from.to_u32(), end: i.to_u32(), optional: true }
-        }
-        if join != 0 { join = meet(dfa.next, join, target) }
+        split = split - 1
     }
+    let join = through
+    if fork.accepting { join = 0 }
     dfa.next[fork.id.to_u64()] = join
     Outline { id: fork.id, first: fork.first, end: end.to_u32(), optional: fork.accepting }
 }
