@@ -29,119 +29,125 @@ priv const GROUP_WIDTH: u64 = 4
 /// without this cap a set of ever longer endings could reach that.
 priv const MAX_SHARED_DEPTH: u32 = 20
 
-/// All edges of a state that lead to the same target. `key` is their first character and `hash`
-/// the sum of their hashes.
+/// All edges of a state that lead to the same target. `key` is their first character.
 @derive(Copy)
-priv struct Exit { key: u32, atom: Atom, target: u32, hash: u64 }
+priv struct Exit { key: u32, atom: Atom, target: u32 }
 
-/// A state that is more than a single edge, with its `exits[first..end]`.
+/// What is known about a fork before its part is built: the edges to print, `edges[first..end]`,
+/// sorted by target, and whether the words may skip them.
 @derive(Copy)
-priv struct Fork { id: u64, first: u64, end: u64, optional: bool, part: Part }
+priv struct Outline { id: u32, first: u32, end: u32, optional: bool }
 
 /// How to print every state. `next[s]` is the first state after `s` that all words through `s`
 /// share, so the regex from `s` to the end is the part of `s`, the part of `next[s]` and so on.
 struct Plan {
     digits: bool
+    /// As in `Automaton`, but forks are printed as `groups`.
+    parts: Vec<u32>
+    next: Vec<u32>
+    groups: Vec<Part> = []
     classes: std.bytes.Bytes = std.bytes.Bytes.new()
     branches: Vec<Branch> = []
-    next: Vec<u32> = []
-    /// Length of the regex from each state to the end, before repeats are shortened.
-    width: Vec<u32> = []
+    /// Length of the regex from each state to the end, before repeats are shortened. Like `depth`
+    /// and `order`, only known once a fork has needed it.
+    width: Vec<u32> = [0]
     /// How deeply groups nest in that regex.
-    depth: Vec<u32> = []
-    /// For most states, just the character of their only edge. Else `FORK` plus a `forks` index.
-    parts: Vec<u32> = []
-    forks: Vec<Fork> = []
+    depth: Vec<u32> = [0]
+    /// See `preorder`.
+    order: Vec<u32> = []
 }
-
-/// Above every character.
-priv const FORK: u32 = 0x200000
 
 fn Plan.part(plan: Plan, id: u64) -> Part {
     let part = plan.parts[id]
-    if part < FORK { .One(.Char(part)) } else { plan.forks[(part - FORK).to_u64()].part }
+    if part < FORK { .One(.Char(part)) } else { plan.groups[(part - FORK).to_u64()] }
 }
 
-priv fn plan(dfa: Automaton, digits: bool) -> Plan {
-    let count = dfa.states.len()
-    let out = Plan { digits, next: Vec.with_capacity(count), parts: Vec.with_capacity(count) }
-    // The sink is never printed.
-    out.next.push(0)
-    out.parts.push(0)
-    let exits: Vec<Exit> = []
-
-    // Lower ids first, so `next` is known for every state reachable from `id`.
-    let scratch: Vec<Edge> = []
-    for id in 1..count {
-        let accepting = dfa.states[id].accepting
-        if dfa.states[id].count == 1 && !accepting {
-            let edge = dfa.edges_of(id)[0]
-            out.next.push(edge.target)
-            out.parts.push(edge.char)
-            continue
-        }
-        let first = exits.len()
-        out.push_exits(dfa.edges_of(id), mut scratch, mut exits)
-        // If one exit leads to a state that has all the other exits, the state is that exit made
-        // optional, followed by the shared state: `[0-9]?\.html` instead of `\.html|[0-9]\.html`.
-        let shared: Option<u32> = .None
-        for i in first..exits.len() {
-            let exit = exits[i]
-            // Only a state that every word through `exit` passes will do.
-            let rest = exit.target
-            while rest != 0 && !dfa.is_rest(rest.to_u64(), id, exit.target, exit.hash) { rest = out.next[rest.to_u64()] }
-            if rest != 0 {
-                exits[first] = exit
-                exits.truncate(first + 1)
-                shared = .Some(rest)
-                break
-            }
-        }
-        let optional = accepting || shared.is_some()
-        let join = shared ?? 0
-        if !optional {
-            join = exits[first].target
-            for i in first + 1..exits.len() { join = meet(out.next, join, exits[i].target) }
-        }
-        out.next.push(join)
-        out.parts.push(FORK + out.forks.len().to_u32())
-        out.forks.push(Fork { id, first, end: exits.len(), optional, part: .One(exits[first].atom) })
+/// Leaves `dfa` without its tables: the plan takes over those it needs and the rest are freed.
+priv fn plan(mut dfa: Automaton, digits: bool) -> Plan {
+    let outlines: Vec<Outline> = Vec.with_capacity(dfa.forks.len())
+    // Lower ids first, so `next` is known for every state reachable from a fork.
+    for i in 0..dfa.forks.len() {
+        let outline = dfa.outline(dfa.forks[i])
+        outlines.push(outline)
     }
-    out.finish(mut exits)
+    dfa.slots = []
+    dfa.forks = []
+    let edges = std.mem.take(mut dfa.edges)
+    let out = Plan { digits, parts: std.mem.take(mut dfa.parts), next: std.mem.take(mut dfa.next) }
+    let exits: Vec<Exit> = []
+    let joins: Vec<u32> = []
+    for outline in outlines {
+        out.push_exits(edges[outline.first.to_u64()..outline.end.to_u64()], mut exits)
+        let part = out.fork_part(outline, mut exits, mut joins)
+        out.groups.push(part)
+    }
     out
 }
 
-/// Works out the width of every state and the part of every fork.
-priv fn Plan.finish(mut plan: Plan, mut exits: Vec<Exit>) {
-    let order = preorder(plan.next)
-    let joins: Vec<u32> = []
-    plan.width = Vec.with_capacity(plan.next.len())
-    plan.width.push(0)
-    plan.depth = Vec.with_capacity(plan.next.len())
-    plan.depth.push(0)
-    for id in 1..plan.next.len() {
-        let stop = plan.next[id]
-        if plan.parts[id] >= FORK {
-            let at = (plan.parts[id] - FORK).to_u64()
-            let Fork { first, end, optional, .. } = plan.forks[at]
-            if end - first == 1 {
-                plan.forks[at].part = plan.single(exits[first], stop, optional)
-            } else {
-                let own: [Exit] = exits.slice_mut(first, end)
-                own.sort_unstable_by { a, b => order[a.target.to_u64()].cmp(order[b.target.to_u64()]) }
-                // Neighbours in this order meet as early as possible.
-                joins.clear()
-                joins.push(0)
-                for i in first + 1..end { joins.push(meet(plan.next, exits[i - 1].target, exits[i].target)) }
-                let deepest: u32 = 0
-                for exit in exits[first..end] { deepest = std.num.max(deepest, plan.depth[exit.target.to_u64()]) }
-                let spare = MAX_SHARED_DEPTH - std.num.min(deepest, MAX_SHARED_DEPTH)
-                plan.forks[at].part = plan.group(exits[first..end], joins, stop, stop, spare, optional)
-            }
+/// Sorts the edges of a fork by target, finds its `next` and what to print for it.
+priv fn Automaton.outline(mut dfa: Automaton, fork: Fork) -> Outline {
+    let first = fork.first.to_u64()
+    let end = first + fork.count.to_u64()
+    let own: [Edge] = dfa.edges.slice_mut(first, end)
+    own.sort_unstable_by { a, b => if a.target == b.target { a.char.cmp(b.char) } else { a.target.cmp(b.target) } }
+    let join = dfa.edges[first].target
+    let i = first
+    while i < end {
+        let from = i
+        let target = dfa.edges[from].target
+        let hash: u64 = 0
+        while i < end && dfa.edges[i].target == target {
+            hash = hash.wrapping_add(edge_hash(dfa.edges[i]))
+            i = i + 1
         }
+        // If one exit leads to a state that has all the other exits, the state is that exit made
+        // optional, followed by the shared state: `[0-9]?\.html` instead of `\.html|[0-9]\.html`.
+        let rest = dfa.find_rest(fork, from, i, hash)
+        // Only a state that every word through the exit passes will do.
+        if rest != 0 && meet(dfa.next, rest, target) == rest {
+            dfa.next[fork.id.to_u64()] = rest
+            return Outline { id: fork.id, first: from.to_u32(), end: i.to_u32(), optional: true }
+        }
+        join = meet(dfa.next, join, target)
+    }
+    dfa.next[fork.id.to_u64()] = if fork.accepting { 0 } else { join }
+    Outline { id: fork.id, first: fork.first, end: end.to_u32(), optional: fork.accepting }
+}
+
+/// The part of a fork, given all its exits.
+priv fn Plan.fork_part(mut plan: Plan, fork: Outline, mut exits: Vec<Exit>, mut joins: Vec<u32>) -> Part {
+    let stop = plan.next[fork.id.to_u64()]
+    if exits.len() == 1 { return plan.single(exits[0], stop, fork.optional) }
+    if exits.len() > 2 {
+        if plan.order.is_empty() { plan.order = preorder(plan.next) }
+        exits.sort_unstable_by { a, b => plan.order[a.target.to_u64()].cmp(plan.order[b.target.to_u64()]) }
+    }
+    // Neighbours in this order meet as early as possible.
+    joins.clear()
+    joins.push(stop)
+    let early = false
+    for i in 1..exits.len() {
+        let join = meet(plan.next, exits[i - 1].target, exits[i].target)
+        early = early || join != stop
+        joins.push(join)
+    }
+    let spare: u32 = 0
+    if early {
+        plan.measure_below(fork.id.to_u64())
+        let deepest: u32 = 0
+        for exit in exits { deepest = std.num.max(deepest, plan.depth[exit.target.to_u64()]) }
+        spare = MAX_SHARED_DEPTH - std.num.min(deepest, MAX_SHARED_DEPTH)
+    }
+    plan.group(exits, joins, stop, stop, spare, fork.optional)
+}
+
+/// Works out the width and depth of all states below `end`.
+priv fn Plan.measure_below(mut plan: Plan, end: u64) {
+    for id in plan.width.len()..end {
+        let stop = plan.next[id].to_u64()
         let (part_width, part_depth) = plan.measure(plan.part(id))
-        plan.depth.push(std.num.max(part_depth, plan.depth[stop.to_u64()]))
-        let width = part_width + plan.width[stop.to_u64()].to_u64()
+        plan.depth.push(std.num.max(part_depth, plan.depth[stop]))
+        let width = part_width + plan.width[stop].to_u64()
         plan.width.push(std.num.min(width, std.u32.MAX.to_u64()).to_u32())
     }
 }
@@ -178,21 +184,15 @@ priv fn preorder(next: Vec<u32>) -> Vec<u32> {
     order
 }
 
-/// Appends one `Exit` for each distinct target of `edges`.
-priv fn Plan.push_exits(mut plan: Plan, edges: [Edge], mut scratch: Vec<Edge>, mut exits: Vec<Exit>) {
-    scratch.clear()
-    for edge in edges { scratch.push(edge) }
-    scratch.sort_unstable_by { a, b => if a.target == b.target { a.char.cmp(b.char) } else { a.target.cmp(b.target) } }
+/// Replaces `exits` by one for each distinct target of `edges`, which are sorted by target.
+priv fn Plan.push_exits(mut plan: Plan, edges: [Edge], mut exits: Vec<Exit>) {
+    exits.clear()
     let i: u64 = 0
-    while i < scratch.len() {
-        let Edge { char, target } = scratch[i]
+    while i < edges.len() {
+        let Edge { char, target } = edges[i]
         let first = i
-        let hash: u64 = 0
-        while i < scratch.len() && scratch[i].target == target {
-            hash = hash.wrapping_add(edge_hash(scratch[i]))
-            i = i + 1
-        }
-        exits.push(Exit { key: char, atom: plan.atom(scratch[first..i]), target, hash })
+        while i < edges.len() && edges[i].target == target { i = i + 1 }
+        exits.push(Exit { key: char, atom: plan.atom(edges[first..i]), target })
     }
 }
 

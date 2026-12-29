@@ -63,7 +63,7 @@ priv fn run() -> std.bytes.Bytes needs { std.sys.Env, std.sys.Stdio } fails { Re
     let i: u64 = 0
     while std.sys.Env.arg_bytes(i) is .Some(raw) {
         i = i + 1
-        let arg = decode(raw, "argument $i")?
+        let arg = decode(move raw, "argument $i")?
         if !options || arg == "-" || !arg.starts_with("-") {
             arguments.push(arg)
         } else if arg == "--" {
@@ -82,16 +82,16 @@ priv fn run() -> std.bytes.Bytes needs { std.sys.Env, std.sys.Stdio } fails { Re
         // An argument can hold a newline, but never a NUL.
         regex_for(std.text.join(arguments, "\0"), "\0", digits)
     } else {
-        let input = decode(std.sys.Stdio.read_all_bytes(std.u64.MAX)?, "standard input")?
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
         if input.is_empty() { fail usage("no examples given") }
         // A final newline ends the last example instead of starting another.
-        let end = if input.ends_with("\n") { input.len() - 1 } else { input.len() }
-        regex_for(input[..end], "\n", digits)
+        if input.byte(input.len() - 1) == '\n' { input.truncate(input.len() - 1) }
+        regex_for(decode(move input, "standard input")?, "\n", digits)
     }
     regex.push_byte('\n')
     regex
 }
 
-priv fn decode(raw: [u8], source: str) -> str fails { Refusal } {
-    std.text.from_utf8_slice(raw) ?? fail Refusal { message: "$source is not valid UTF-8", status: 1 }
+priv fn decode(move raw: std.bytes.Bytes, source: str) -> str fails { Refusal } {
+    raw.into_str() ?? fail Refusal { message: "$source is not valid UTF-8", status: 1 }
 }

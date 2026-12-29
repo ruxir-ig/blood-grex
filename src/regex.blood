@@ -3,18 +3,22 @@ namespace blood_grex
 /// Builds one anchored regex that matches exactly the examples in `text`, which `separator`
 /// divides. With `digits`, every ASCII digit in them stands for any ASCII digit, so only the
 /// lengths of digit runs are kept.
-pub fn regex_for(text: view str, move separator: str, digits: bool) -> std.bytes.Bytes {
+pub fn regex_for(text: str, move separator: str, digits: bool) -> std.bytes.Bytes {
     // Every generalised digit is stored as '0'. No other digit can occur then, so '0' is free to
     // mean "any digit" when `digits` is set.
-    let source = if digits { mask_digits(text) } else { text.to_owned() }
-    let words = source.split_views(move separator)
-    // Sorting makes the output independent of argument order.
-    words.sort_unstable()
-    let dfa = build_automaton(words)
-    print_pattern(plan(dfa, digits), dfa.root)
+    let dfa = if digits { automaton_for(mask_digits(text), move separator) } else { automaton_for(text, move separator) }
+    print_pattern(plan(mut dfa, digits), dfa.root)
 }
 
-priv fn mask_digits(text: view str) -> str {
+/// Its list of words is gone before planning needs memory.
+priv fn automaton_for(text: str, move separator: str) -> Automaton {
+    let words = text.split_views(move separator)
+    // Sorting makes the output independent of argument order.
+    words.sort_unstable()
+    build_automaton(words)
+}
+
+priv fn mask_digits(text: str) -> str {
     let masked = std.text.with_capacity(text.len())
     for c: u32 in text.chars() {
         masked.push_scalar(if c >= '0' && c <= '9' { '0' } else { c })
