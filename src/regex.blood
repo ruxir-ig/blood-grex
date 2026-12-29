@@ -53,32 +53,16 @@ priv fn print_pattern(plan: Plan, root: u64) -> std.bytes.Bytes {
     while !todo.is_empty() {
         let step = todo.pop() ?? break
         match step {
-            .Path { from, stop } => {
-                let at = from
-                while at != stop {
-                    // Skip the general case for a character that cannot join a repeat.
-                    let plain = plan.parts[at.to_u64()]
-                    let after = plan.next[at.to_u64()]
-                    let follower = plan.parts[after.to_u64()]
-                    if out.most == 0 && follower != plain && follower < FORK && is_plain(plain, plan.digits) {
-                        out.text.push_byte(plain.to_u8())
-                        at = after
-                        continue
-                    }
-                    let part = plan.part(at.to_u64())
-                    at = plan.next[at.to_u64()]
-                    if part is .Group { .. } {
-                        if at != stop { todo.push(.Path { from: at, stop }) }
-                        out.part(plan, part, mut todo)
-                        break
-                    }
-                    out.part(plan, part, mut todo)
-                }
-            },
+            .Path { from, stop } => out.path(plan, from, stop, mut todo),
             .Branch(i) => {
-                let branch = plan.branches[i.to_u64()]
-                todo.push(.Path { from: branch.from, stop: branch.stop })
-                out.part(plan, branch.head, mut todo)
+                let Branch { head, from, stop, .. } = plan.branches[i.to_u64()]
+                if head is .One(.Char(c)) {
+                    out.char(plan, c, from, stop)
+                    out.path(plan, from, stop, mut todo)
+                } else {
+                    todo.push(.Path { from, stop })
+                    out.part(plan, head, mut todo)
+                }
             },
             .Or => {
                 out.flush(plan)
@@ -94,6 +78,36 @@ priv fn print_pattern(plan: Plan, root: u64) -> std.bytes.Bytes {
     out.flush(plan)
     out.text.push_byte('$')
     out.text
+}
+
+/// Prints everything from state `from` to state `stop`, or up to the first group and schedules
+/// the rest.
+priv fn Output.path(mut out: Output, plan: Plan, from: u32, stop: u32, mut todo: Vec<Step>) {
+    let at = from
+    while at != stop {
+        let c = plan.parts[at.to_u64()]
+        let after = plan.next[at.to_u64()]
+        if c < FORK {
+            out.char(plan, c, after, stop)
+        } else {
+            let part = plan.part(at.to_u64())
+            if part is .Group { .. } && after != stop { todo.push(.Path { from: after, stop }) }
+            out.part(plan, part, mut todo)
+            if part is .Group { .. } { return () }
+        }
+        at = after
+    }
+}
+
+/// Prints one character, or holds it back if what follows, from state `at` to state `stop`, may
+/// repeat it.
+priv fn Output.char(mut out: Output, plan: Plan, c: u32, at: u32, stop: u32) {
+    if out.most > 0 && !(out.atom is .Char(held) && held == c) { out.flush(plan) }
+    if out.most > 0 || (at != stop && plan.may_start_with(at, c)) {
+        out.repeat(plan, .Char(c), 1, 1)
+    } else {
+        out.push_char(c, plan.digits)
+    }
 }
 
 /// Prints an atom, or opens a group and schedules the rest of it.
@@ -165,17 +179,31 @@ priv fn digit_count(n: u64) -> u64 { if n < 10 { 1 } else { 1 + digit_count(n / 
 
 priv fn Output.push_atom(mut out: Output, plan: Plan) {
     match out.atom {
-        .Char(c) => {
-            if plan.digits && c == '0' { out.text.push_str("[0-9]") } else { push_escaped(mut out.text, c, false) }
-        },
+        .Char(c) => out.push_char(c, plan.digits),
         .Class { start, end } => out.text.push_bytes(plan.class_text(start, end)),
     }
 }
 
-/// A quick test that holds for most characters. Others may print as themselves too.
-fn is_plain(c: u32, digits: bool) -> bool {
-    (c >= 'a' && c <= 'z') || c == '-' || (c >= '0' && c <= '9' && !digits)
+priv fn Output.push_char(mut out: Output, c: u32, digits: bool) {
+    if is_plain(c, digits) {
+        out.text.push_byte(c.to_u8())
+    } else if digits && c == '0' {
+        out.text.push_str("[0-9]")
+    } else {
+        push_escaped(mut out.text, c, false)
+    }
 }
+
+/// Whether `c` is an ASCII character that prints as itself outside a class.
+fn is_plain(c: u32, digits: bool) -> bool {
+    // One bit for each of the characters 0 to 63, and 64 to 127.
+    let plain = if c < 64 { PLAIN_LOW } else { PLAIN_HIGH }
+    c < 128 && (plain >> (c & 63).to_u64()) & 1 == 1 && !(digits && c == '0')
+}
+
+/// Everything from space to `~` but the syntax characters in `push_escaped`.
+priv const PLAIN_LOW: u64 = 0x7fffb0ef00000000
+priv const PLAIN_HIGH: u64 = 0x47ffffff87ffffff
 
 /// Length of the regex for `c`, as `Output.push_atom` prints it.
 fn char_width(c: u32, digits: bool) -> u64 {

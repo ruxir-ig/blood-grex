@@ -62,6 +62,12 @@ fn Plan.part(plan: Plan, id: u64) -> Part {
     if part < FORK { .One(.Char(part)) } else { plan.groups[(part - FORK).to_u64()] }
 }
 
+/// Whether the part of state `id` may be a repeat of `c`. A group never is.
+fn Plan.may_start_with(plan: Plan, id: u32, c: u32) -> bool {
+    let part = plan.parts[id.to_u64()]
+    if part < FORK { part == c } else { !(plan.groups[(part - FORK).to_u64()] is .Group { .. }) }
+}
+
 /// Leaves `dfa` without its tables: the plan takes over those it needs and the rest are freed.
 priv fn plan(mut dfa: Automaton, digits: bool) -> Plan {
     let outlines: Vec<Outline> = Vec.with_capacity(dfa.forks.len())
@@ -90,7 +96,8 @@ priv fn Automaton.outline(mut dfa: Automaton, fork: Fork) -> Outline {
     let end = first + fork.count.to_u64()
     let own: [Edge] = dfa.edges.slice_mut(first, end)
     own.sort_unstable_by { a, b => if a.target == b.target { a.char.cmp(b.char) } else { a.target.cmp(b.target) } }
-    let join = dfa.edges[first].target
+    // Without a shared state, an optional fork runs to the end.
+    let join = if fork.accepting { 0 } else { dfa.edges[first].target }
     let i = first
     while i < end {
         let from = i
@@ -108,9 +115,9 @@ priv fn Automaton.outline(mut dfa: Automaton, fork: Fork) -> Outline {
             dfa.next[fork.id.to_u64()] = rest
             return Outline { id: fork.id, first: from.to_u32(), end: i.to_u32(), optional: true }
         }
-        join = meet(dfa.next, join, target)
+        if join != 0 { join = meet(dfa.next, join, target) }
     }
-    dfa.next[fork.id.to_u64()] = if fork.accepting { 0 } else { join }
+    dfa.next[fork.id.to_u64()] = join
     Outline { id: fork.id, first: fork.first, end: end.to_u32(), optional: fork.accepting }
 }
 
@@ -126,18 +133,25 @@ priv fn Plan.fork_part(mut plan: Plan, fork: Outline, mut exits: Vec<Exit>, mut 
     joins.clear()
     joins.push(stop)
     let early = false
-    for i in 1..exits.len() {
-        let join = meet(plan.next, exits[i - 1].target, exits[i].target)
-        early = early || join != stop
-        joins.push(join)
+    // Without a third exit or none, two exits meet at `stop` by definition.
+    if exits.len() > 2 || fork.optional {
+        for i in 1..exits.len() {
+            let join = meet(plan.next, exits[i - 1].target, exits[i].target)
+            early = early || join != stop
+            joins.push(join)
+        }
     }
-    let spare: u32 = 0
-    if early {
-        plan.measure_below(fork.id.to_u64())
-        let deepest: u32 = 0
-        for exit in exits { deepest = std.num.max(deepest, plan.depth[exit.target.to_u64()]) }
-        spare = MAX_SHARED_DEPTH - std.num.min(deepest, MAX_SHARED_DEPTH)
+    if !early {
+        // Nothing to share: every exit is a branch.
+        exits.sort_unstable_by { a, b => a.key.cmp(b.key) }
+        let first = plan.branches.len().to_u32()
+        for exit in exits { plan.branches.push(exit.branch(stop)) }
+        return .Group { first, count: exits.len().to_u32(), optional: fork.optional }
     }
+    plan.measure_below(fork.id.to_u64())
+    let deepest: u32 = 0
+    for exit in exits { deepest = std.num.max(deepest, plan.depth[exit.target.to_u64()]) }
+    let spare = MAX_SHARED_DEPTH - std.num.min(deepest, MAX_SHARED_DEPTH)
     plan.group(exits, joins, stop, stop, spare, fork.optional)
 }
 
@@ -145,6 +159,12 @@ priv fn Plan.fork_part(mut plan: Plan, fork: Outline, mut exits: Vec<Exit>, mut 
 priv fn Plan.measure_below(mut plan: Plan, end: u64) {
     for id in plan.width.len()..end {
         let stop = plan.next[id].to_u64()
+        if plan.parts[id] < FORK {
+            let width = char_width(plan.parts[id], plan.digits) + plan.width[stop].to_u64()
+            plan.depth.push(plan.depth[stop])
+            plan.width.push(std.num.min(width, std.u32.MAX.to_u64()).to_u32())
+            continue
+        }
         let (part_width, part_depth) = plan.measure(plan.part(id))
         plan.depth.push(std.num.max(part_depth, plan.depth[stop]))
         let width = part_width + plan.width[stop].to_u64()

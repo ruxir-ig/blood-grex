@@ -128,7 +128,7 @@ priv fn Automaton.link(mut dfa: Automaton, edge: Edge) -> u64 {
 
 /// The slot that holds the state with only this edge, or the free slot where it belongs.
 priv fn Automaton.find(dfa: Automaton, edge: Edge) -> u64 {
-    let slot = slot_of(edge_hash(edge), dfa.slots.len())
+    let slot = link_slot(edge, dfa.slots.len())
     loop {
         let id = dfa.slots[slot].to_u64()
         if id == 0 || (dfa.parts[id] == edge.char && dfa.next[id] == edge.target) { break slot }
@@ -175,8 +175,11 @@ priv fn Automaton.grow(mut dfa: Automaton) {
     let slots = Vec.filled<u32>(size, 0)
     for id in 1..dfa.next.len() {
         let part = dfa.parts[id]
-        let hash = if part < FORK { edge_hash(Edge { char: part, target: dfa.next[id] }) } else { dfa.forks[(part - FORK).to_u64()].hash }
-        let slot = slot_of(hash, size)
+        let slot = if part < FORK {
+            link_slot(Edge { char: part, target: dfa.next[id] }, size)
+        } else {
+            slot_of(dfa.forks[(part - FORK).to_u64()].hash, size)
+        }
         while slots[slot] != 0 { slot = (slot + 1) & (size - 1) }
         slots[slot] = id.to_u32()
     }
@@ -220,5 +223,12 @@ fn edge_hash(edge: Edge) -> u64 {
     (x ^ (x >> 29)) * 0xff51afd7ed558ccd
 }
 
-/// `size` is a power of two.
+/// Where to look for a state with one edge. Almost all lookups are for these, one after the other,
+/// so this does less mixing than `edge_hash`. `size` is a power of two.
+@overflow(wrap)
+priv fn link_slot(edge: Edge, size: u64) -> u64 {
+    let x = ((edge.target.to_u64() << 21) | edge.char.to_u64()) * 0x9e3779b97f4a7c15
+    (x >> 32) & (size - 1)
+}
+
 priv fn slot_of(hash: u64, size: u64) -> u64 { (hash ^ (hash >> 32)) & (size - 1) }
