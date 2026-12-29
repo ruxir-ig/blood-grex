@@ -94,7 +94,7 @@ priv fn Automaton.outline(mut dfa: Automaton, fork: Fork) -> Outline {
     let end = first + fork.count.to_u64()
     let own: [Edge] = dfa.edges.slice_mut(first, end)
     own.sort_unstable_by { a, b => if a.target == b.target { a.char.cmp(b.char) } else { a.target.cmp(b.target) } }
-    // If all words of some exits pass through a state that has exactly the other exits, those some
+    // If all words of some exits pass through a state that has exactly the other exits, the former
     // are an optional prefix of it: `(?:[0-9]|x-)?\.html` instead of `\.html|[0-9]\.html|x-\.html`.
     // The edges of that state lead below it and the other exits do not, so they come first here.
     let through = dfa.edges[end - 1].target
@@ -134,7 +134,7 @@ priv fn Plan.fork_part(mut plan: Plan, fork: Outline, mut exits: Vec<Exit>, mut 
     joins.clear()
     joins.push(stop)
     let early = false
-    // Without a third exit or none, two exits meet at `stop` by definition.
+    // If the fork is not optional, `stop` is where all its exits meet, so two of them need no check.
     if exits.len() > 2 || fork.optional {
         for i in 1..exits.len() {
             let join = meet(plan.next, exits[i - 1].target, exits[i].target)
