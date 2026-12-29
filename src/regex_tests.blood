@@ -45,3 +45,9 @@ test "words part between characters, not inside them" {
     assert regex_for("aéb aê aê", " ", false).to_str()? == r"^a(?:éb|ê)$"
     assert regex_for("x😀 x😁y", " ", false).to_str()? == r"^x(?:😀|😁y)$"
 }
+
+test "words sort alike however they are compared" {
+    assert regex_for("b a\0 a", " ", false).to_str()? == r"^(?:a\x00?|b)$"
+    assert regex_for("idxxxxxxxx2 idxxxxxxxx1 id idxxxxxxxx", " ", false).to_str()? == r"^id(?:x{8}[12]?)?$"
+    assert regex_for("é2 é1 è", " ", false).to_str()? == r"^(?:è|é[12])$"
+}

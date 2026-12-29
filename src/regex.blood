@@ -14,8 +14,41 @@ pub fn regex_for(text: str, move separator: str, digits: bool) -> std.bytes.Byte
 priv fn automaton_for(text: str, move separator: str) -> Automaton {
     let words = text.split_views(move separator)
     // Sorting makes the output independent of argument order.
-    words.sort_unstable()
+    for i in 1..words.len() {
+        if words[i].cmp(words[i - 1]) is .Less { return build_automaton(sort_words(words)) }
+    }
     build_automaton(words)
+}
+
+/// A word with its first eight bytes after the prefix that all words share, as a number that
+/// sorts like them. Few comparisons need more than that number.
+@derive(Copy)
+priv struct Keyed { key: u64, word: view str }
+
+priv fn sort_words(words: Vec<view str>) -> Vec<view str> {
+    let shared = words[0].len()
+    for word in words { shared = std.num.min(shared, std.bytes.common_prefix_len(words[0], word)) }
+    let keyed: Vec<Keyed> = Vec.with_capacity(words.len())
+    for word in words {
+        let rest: [u8] = word
+        rest = rest[shared..]
+        let key: u64 = 0
+        if rest.len() >= 8 {
+            key = std.bytes.load_u64_be(rest, 0)
+        } else {
+            for byte in rest { key = key << 8 | byte.to_u64() }
+            // A shorter word ties with one that goes on with NULs, and the full comparison decides.
+            key = key << (8 * (8 - rest.len()) & 63)
+        }
+        keyed.push(Keyed { key, word })
+    }
+    keyed.sort_unstable_by { a, b => if a.key == b.key { a.word.cmp(b.word) } else { a.key.cmp(b.key) } }
+    let sorted: Vec<view str> = Vec.with_capacity(keyed.len())
+    for item in keyed {
+        let word: view str = item.word
+        sorted.push(word)
+    }
+    sorted
 }
 
 priv fn mask_digits(text: str) -> str {
@@ -33,46 +66,45 @@ priv struct Output {
     atom: Atom = Atom.Char(0)
     least: u64 = 0
     most: u64 = 0
+    /// Whether a group was just opened.
+    fresh: bool = false
 }
 
-/// What is left to print.
+/// An open group: its branches still to print, `branches[next..end]`, and what comes after it,
+/// everything from state `from` to state `stop`.
 @derive(Copy)
-priv enum Step {
-    /// Everything from one state to another.
-    Path { from: u32, stop: u32 },
-    Branch(u32),
-    Or,
-    Close { optional: bool },
-}
+priv struct Frame { next: u32, end: u32, from: u32, stop: u32, optional: bool }
 
 /// Uses an explicit stack, so deeply nested examples cannot exhaust the call stack.
 priv fn print_pattern(plan: Plan, root: u64) -> std.bytes.Bytes {
     let out = Output {}
     out.text.push_byte('^')
-    let todo: Vec<Step> = [.Path { from: root.to_u32(), stop: SINK.to_u32() }]
-    while !todo.is_empty() {
-        let step = todo.pop() ?? break
-        match step {
-            .Path { from, stop } => out.path(plan, from, stop, mut todo),
-            .Branch(i) => {
-                let Branch { head, from, stop, .. } = plan.branches[i.to_u64()]
-                if head is .One(.Char(c)) {
-                    out.char(plan, c, from, stop)
-                    out.path(plan, from, stop, mut todo)
-                } else {
-                    todo.push(.Path { from, stop })
-                    out.part(plan, head, mut todo)
-                }
-            },
-            .Or => {
-                out.flush(plan)
-                out.text.push_byte('|')
-            },
-            .Close { optional } => {
-                out.flush(plan)
-                out.text.push_byte(')')
-                if optional { out.text.push_byte('?') }
-            },
+    let open: Vec<Frame> = []
+    out.path(plan, root.to_u32(), SINK.to_u32(), mut open)
+    while !open.is_empty() {
+        let top = open.len() - 1
+        let i = open[top].next
+        out.flush(plan)
+        if i < open[top].end {
+            open[top].next = i + 1
+            // The parenthesis comes before the first branch, and a bar before the others.
+            if out.fresh { out.fresh = false } else { out.text.push_byte('|') }
+            let Branch { head, from, stop, .. } = plan.branches[i.to_u64()]
+            match head {
+                .One(.Char(c)) => out.char(plan, c, from, stop),
+                .Group { .. } => {
+                    out.group(head, from, stop, mut open)
+                    continue
+                },
+                _ => out.atoms(plan, head),
+            }
+            out.path(plan, from, stop, mut open)
+        } else {
+            let Frame { from, stop, optional, .. } = open[top]
+            open.truncate(top)
+            out.text.push_byte(')')
+            if optional { out.text.push_byte('?') }
+            out.path(plan, from, stop, mut open)
         }
     }
     out.flush(plan)
@@ -80,23 +112,36 @@ priv fn print_pattern(plan: Plan, root: u64) -> std.bytes.Bytes {
     out.text
 }
 
-/// Prints everything from state `from` to state `stop`, or up to the first group and schedules
-/// the rest.
-priv fn Output.path(mut out: Output, plan: Plan, from: u32, stop: u32, mut todo: Vec<Step>) {
+/// Prints everything from state `from` to state `stop`, or opens the first group on the way.
+priv fn Output.path(mut out: Output, plan: Plan, from: u32, stop: u32, mut open: Vec<Frame>) {
     let at = from
     while at != stop {
         let c = plan.parts[at.to_u64()]
         let after = plan.next[at.to_u64()]
-        if c < FORK {
+        let follower = plan.parts[after.to_u64()]
+        // Skip the general case for most characters.
+        if out.most == 0 && follower != c && follower < FORK && is_plain(c, plan.digits) {
+            out.text.push_byte(c.to_u8())
+        } else if c < FORK {
             out.char(plan, c, after, stop)
         } else {
             let part = plan.part(at.to_u64())
-            if part is .Group { .. } && after != stop { todo.push(.Path { from: after, stop }) }
-            out.part(plan, part, mut todo)
-            if part is .Group { .. } { return () }
+            if part is .Group { .. } {
+                out.flush(plan)
+                return out.group(part, after, stop, mut open)
+            }
+            out.atoms(plan, part)
         }
         at = after
     }
+}
+
+/// Opens a group that is followed by everything from state `from` to state `stop`.
+priv fn Output.group(mut out: Output, group: Part, from: u32, stop: u32, mut open: Vec<Frame>) {
+    let .Group { first, count, optional } = group else { return () }
+    out.text.push_str("(?:")
+    out.fresh = true
+    open.push(Frame { next: first, end: first + count, from, stop, optional })
 }
 
 /// Prints one character, or holds it back if what follows, from state `at` to state `stop`, may
@@ -110,23 +155,11 @@ priv fn Output.char(mut out: Output, plan: Plan, c: u32, at: u32, stop: u32) {
     }
 }
 
-/// Prints an atom, or opens a group and schedules the rest of it.
-priv fn Output.part(mut out: Output, plan: Plan, part: Part, mut todo: Vec<Step>) {
+priv fn Output.atoms(mut out: Output, plan: Plan, part: Part) {
     match part {
         .One(atom) => out.repeat(plan, atom, 1, 1),
         .UpTo { atom, most } => out.repeat(plan, atom, 0, most.to_u64()),
-        .Group { first, count, optional } => {
-            out.flush(plan)
-            out.text.push_str("(?:")
-            todo.push(.Close { optional })
-            // Last in, first out: push the branches backwards.
-            let i = first + count
-            while i > first {
-                i = i - 1
-                todo.push(.Branch(i))
-                if i > first { todo.push(.Or) }
-            }
-        },
+        .Group { .. } => {},
     }
 }
 

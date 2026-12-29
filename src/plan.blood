@@ -48,10 +48,8 @@ struct Plan {
     groups: Vec<Part> = []
     classes: std.bytes.Bytes = std.bytes.Bytes.new()
     branches: Vec<Branch> = []
-    /// Length of the regex from each state to the end, before repeats are shortened. Like `depth`
-    /// and `order`, only known once a fork has needed it.
-    width: Vec<u32> = [0]
-    /// How deeply groups nest in that regex.
+    /// How deeply groups nest in the regex from each state to the end. Like `order`, only known
+    /// once a fork has needed it.
     depth: Vec<u32> = [0]
     /// See `preorder`.
     order: Vec<u32> = []
@@ -155,20 +153,12 @@ priv fn Plan.fork_part(mut plan: Plan, fork: Outline, mut exits: Vec<Exit>, mut 
     plan.group(exits, joins, stop, stop, spare, fork.optional)
 }
 
-/// Works out the width and depth of all states below `end`.
+/// Works out the depth of all states below `end`.
 priv fn Plan.measure_below(mut plan: Plan, end: u64) {
-    for id in plan.width.len()..end {
-        let stop = plan.next[id].to_u64()
-        if plan.parts[id] < FORK {
-            let width = char_width(plan.parts[id], plan.digits) + plan.width[stop].to_u64()
-            plan.depth.push(plan.depth[stop])
-            plan.width.push(std.num.min(width, std.u32.MAX.to_u64()).to_u32())
-            continue
-        }
-        let (part_width, part_depth) = plan.measure(plan.part(id))
-        plan.depth.push(std.num.max(part_depth, plan.depth[stop]))
-        let width = part_width + plan.width[stop].to_u64()
-        plan.width.push(std.num.min(width, std.u32.MAX.to_u64()).to_u32())
+    for id in plan.depth.len()..end {
+        let rest = plan.depth[plan.next[id].to_u64()]
+        let part = plan.parts[id]
+        plan.depth.push(if part < FORK { rest } else { std.num.max(rest, plan.nesting(plan.part(id))) })
     }
 }
 
@@ -177,7 +167,10 @@ priv fn meet(next: Vec<u32>, a: u32, b: u32) -> u32 {
     let x = a
     let y = b
     while x != y {
-        if x > y { x = next[x.to_u64()] } else { y = next[y.to_u64()] }
+        // Always move the higher one. Which one that is cannot be predicted, so do not branch on it.
+        let low = std.num.min(x, y)
+        x = next[std.num.max(x, y).to_u64()]
+        y = low
     }
     x
 }
@@ -291,11 +284,10 @@ priv fn Plan.collect(
         if end - i == 1 {
             branches.push(exits[i].branch(stop))
         } else {
-            let copies: u64 = 1
-            for j in i + 1..end { if joins[j] == inner { copies = copies + 1 } }
+            let extra: u64 = 0
+            for j in i + 1..end { if joins[j] == inner { extra = extra + 1 } }
             // `(?:foo|bar)-x` pays for its parentheses only if the ending is long enough.
-            let saved = (copies - 1) * (plan.width[inner.to_u64()] - plan.width[stop.to_u64()]).to_u64()
-            if spare > 0 && saved > GROUP_WIDTH {
+            if spare > 0 && plan.is_wider(inner, stop, GROUP_WIDTH / extra) {
                 let head = plan.group(exits[i..end], joins[i..end], inner, inner, spare - 1, false)
                 let key = exits[i].key
                 for j in i + 1..end { key = std.num.min(key, exits[j].key) }
@@ -308,21 +300,28 @@ priv fn Plan.collect(
     }
 }
 
-/// The length of a part, and how deeply it nests groups.
-priv fn Plan.measure(plan: Plan, part: Part) -> (u64, u32) {
-    match part {
-        .One(atom) => (plan.atom_width(atom), 0),
-        .UpTo { atom, .. } => (plan.atom_width(atom) + 1, 0),
-        .Group { first, count, .. } => {
-            let width = GROUP_WIDTH + count.to_u64()
-            let depth: u32 = 0
-            for branch in plan.branches[first.to_u64()..(first + count).to_u64()] {
-                let (head_width, head_depth) = plan.measure(branch.head)
-                let path_width = plan.width[branch.from.to_u64()] - plan.width[branch.stop.to_u64()]
-                width = width + head_width + path_width.to_u64()
-                depth = std.num.max(depth, std.num.max(head_depth, plan.depth[branch.from.to_u64()]))
-            }
-            (width, depth + 1)
-        },
+/// Whether the regex from state `from` to state `stop` is longer than `limit`, which is at most
+/// `GROUP_WIDTH`, before repeats are shortened.
+priv fn Plan.is_wider(plan: Plan, from: u32, stop: u32, limit: u64) -> bool {
+    let width: u64 = 0
+    let at = from
+    while at != stop && width <= limit {
+        width = width + match plan.part(at.to_u64()) {
+            .One(atom) => plan.atom_width(atom),
+            .UpTo { atom, .. } => plan.atom_width(atom) + 1,
+            .Group { .. } => GROUP_WIDTH + 1,
+        }
+        at = plan.next[at.to_u64()]
     }
+    width > limit
+}
+
+/// How deeply a part nests groups.
+priv fn Plan.nesting(plan: Plan, part: Part) -> u32 {
+    let .Group { first, count, .. } = part else { return 0 }
+    let deepest: u32 = 0
+    for branch in plan.branches[first.to_u64()..(first + count).to_u64()] {
+        deepest = std.num.max(deepest, std.num.max(plan.nesting(branch.head), plan.depth[branch.from.to_u64()]))
+    }
+    deepest + 1
 }
