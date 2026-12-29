@@ -25,72 +25,128 @@ struct Automaton {
 /// The one state that accepts and has no edges, so every word's path can end in it.
 priv const SINK: u64 = 0
 
+/// An unfinished state where words part or one ends, `depth` bytes into the word being read. Its
+/// edges so far are the pending ones from `first` up to the next open state's.
+@derive(Copy)
+priv struct Open { depth: u64, first: u64, accepting: bool }
+
+/// The unfinished states on the path of the word being read, deepest last. Every other state on
+/// that path has a single edge, so the word itself describes it.
+priv struct Pending { open: Vec<Open> = [], edges: Vec<Edge> = [] }
+
 /// Builds the automaton in one pass over the words. Because they are sorted, everything below
 /// the prefix shared with the next word is final, and can be merged with an equal state.
 priv fn build_automaton(sorted_words: Vec<view str>) -> Automaton {
     let dfa = Automaton { slots: Vec.filled<u32>(1024, 0) }
     dfa.states.push(State { hash: ACCEPT_HASH, first: 0, count: 0, accepting: true })
-    // The previous word, and the unfinished state after each of its prefixes.
-    let path: Vec<u32> = []
-    let open: Vec<Vec<Edge>> = [[]]
-    let accepting: Vec<bool> = [false]
-    for word in sorted_words {
-        let depth: u64 = 0
-        for c: u32 in word.chars() {
-            if depth < path.len() {
-                if path[depth] == c {
-                    depth = depth + 1
-                    continue
-                }
-                dfa.close(mut path, mut open, mut accepting, depth)
+    let pending = Pending {}
+    let word: view str = sorted_words[0]
+    for i in 1..sorted_words.len() {
+        let next: view str = sorted_words[i]
+        let shared = std.bytes.common_prefix_len(word, next)
+        // Only a repeated word is a prefix of the word before it.
+        if shared == next.len() { continue }
+        while is_continuation(next.byte(shared)) { shared = shared - 1 }
+        if shared == word.len() {
+            pending.open.push(Open { depth: shared, first: pending.edges.len(), accepting: true })
+        } else {
+            let (end, target) = dfa.close(mut pending, word, shared)
+            let edge = dfa.chain(word, shared, end, target)
+            if pending.open.is_empty() || pending.open[pending.open.len() - 1].depth < shared {
+                pending.open.push(Open { depth: shared, first: pending.edges.len(), accepting: false })
             }
-            path.push(c)
-            depth = depth + 1
-            if open.len() == depth {
-                open.push([])
-                accepting.push(false)
-            }
+            pending.edges.push(edge)
         }
-        accepting[depth] = true
+        word = next
     }
-    dfa.close(mut path, mut open, mut accepting, 0)
-    dfa.root = dfa.intern(open[0], accepting[0])
+    let (end, target) = dfa.close(mut pending, word, 0)
+    if !pending.open.is_empty() || end > 0 {
+        let edge = dfa.chain(word, 0, end, target)
+        pending.edges.push(edge)
+        target = dfa.intern(pending.edges, !pending.open.is_empty() && pending.open[0].accepting)
+    }
+    dfa.root = target
     dfa
 }
 
-/// Finishes the open states deeper than `depth` and links each to its parent.
-priv fn Automaton.close(
-    mut dfa: Automaton, mut path: Vec<u32>, mut open: Vec<Vec<Edge>>, mut accepting: Vec<bool>, depth: u64,
-) {
-    let at = path.len()
-    while at > depth {
-        let target = dfa.intern(open[at], accepting[at]).to_u32()
-        open[at].clear()
-        accepting[at] = false
-        at = at - 1
-        open[at].push(Edge { char: path[at], target })
+/// Finishes the open states deeper than `depth`. Returns the depth of the last one and its id, or
+/// the end of the word and the sink.
+priv fn Automaton.close(mut dfa: Automaton, mut pending: Pending, word: view str, depth: u64) -> (u64, u64) {
+    let end = word.len()
+    let target = SINK
+    while !pending.open.is_empty() {
+        let state = pending.open[pending.open.len() - 1]
+        if state.depth <= depth { break }
+        let edge = dfa.chain(word, state.depth, end, target)
+        pending.edges.push(edge)
+        target = dfa.intern(pending.edges.view_of()[state.first..], state.accepting)
+        end = state.depth
+        pending.edges.truncate(state.first)
+        pending.open.truncate(pending.open.len() - 1)
     }
-    path.truncate(depth)
+    (end, target)
+}
+
+/// Adds the states that spell `word[start..end]` up to state `target`, all but the first of them:
+/// the edge that leaves it is returned.
+priv fn Automaton.chain(mut dfa: Automaton, word: view str, start: u64, end: u64, target: u64) -> Edge {
+    let at = end
+    let id = target
+    loop {
+        at = at - 1
+        let char = word.byte(at).to_u32()
+        if char >= 0x80 {
+            while is_continuation(word.byte(at)) { at = at - 1 }
+            char = std.text.scalar_at(word, at)
+        }
+        let edge = Edge { char, target: id.to_u32() }
+        if at == start { break edge }
+        id = dfa.link(edge)
+    }
+}
+
+priv fn is_continuation(byte: u8) -> bool { byte & 0xc0 == 0x80 }
+
+/// `intern` for a state with one edge that no word ends at. Most states are like this.
+priv fn Automaton.link(mut dfa: Automaton, edge: Edge) -> u64 {
+    let hash = edge_hash(edge)
+    let slot = slot_of(hash, dfa.slots.len())
+    while dfa.slots[slot] != 0 {
+        let id = dfa.slots[slot].to_u64()
+        let state = dfa.states[id]
+        if state.count == 1 && !state.accepting {
+            let known = dfa.edges[state.first.to_u64()]
+            if known.char == edge.char && known.target == edge.target { return id }
+        }
+        slot = (slot + 1) & (dfa.slots.len() - 1)
+    }
+    dfa.edges.push(edge)
+    dfa.add(slot, State { hash, first: dfa.edges.len().to_u32() - 1, count: 1, accepting: false })
+}
+
+/// Adds a new state, whose hash belongs in the free slot `slot`.
+priv fn Automaton.add(mut dfa: Automaton, slot: u64, state: State) -> u64 {
+    let id = dfa.states.len()
+    dfa.states.push(state)
+    dfa.slots[slot] = id.to_u32()
+    if id * 2 > dfa.slots.len() { dfa.grow() }
+    id
 }
 
 /// The id of the state with exactly these edges, adding it if it is new.
-priv fn Automaton.intern(mut dfa: Automaton, edges: Vec<Edge>, accepting: bool) -> u64 {
-    if edges.is_empty() { return SINK }
+priv fn Automaton.intern(mut dfa: Automaton, edges: [Edge], accepting: bool) -> u64 {
     let hash = if accepting { ACCEPT_HASH } else { 0u64 }
     for edge in edges { hash = hash.wrapping_add(edge_hash(edge)) }
     let slot = slot_of(hash, dfa.slots.len())
     while dfa.slots[slot] != 0 {
         let id = dfa.slots[slot].to_u64()
         let state = dfa.states[id]
-        if state.hash == hash && state.accepting == accepting && dfa.edges_of(id) == edges.view_of() { return id }
+        if state.hash == hash && state.accepting == accepting && dfa.edges_of(id) == edges { return id }
         slot = (slot + 1) & (dfa.slots.len() - 1)
     }
-    let id = dfa.states.len()
-    dfa.states.push(State { hash, first: dfa.edges.len().to_u32(), count: edges.len().to_u32(), accepting })
+    let first = dfa.edges.len().to_u32()
     for edge in edges { dfa.edges.push(edge) }
-    dfa.slots[slot] = id.to_u32()
-    if id * 2 > dfa.slots.len() { dfa.grow() }
-    id
+    dfa.add(slot, State { hash, first, count: edges.len().to_u32(), accepting })
 }
 
 fn Automaton.edges_of(dfa: Automaton, id: u64) -> [Edge] {

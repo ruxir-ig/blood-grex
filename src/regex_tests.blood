@@ -38,3 +38,10 @@ test "digits generalise only on request, at fixed lengths" {
     assert regex_for("1 12", " ", true).to_str()? == r"^[0-9]{1,2}$"
     assert regex_for(". / 7 x", " ", true).to_str()? == r"^[\./0-9x]$"
 }
+
+test "words part between characters, not inside them" {
+    // é and ê share their first byte, 😀 and 😁 their first three.
+    assert regex_for("é ê", " ", false).to_str()? == r"^[éê]$"
+    assert regex_for("aéb aê aê", " ", false).to_str()? == r"^a(?:éb|ê)$"
+    assert regex_for("x😀 x😁y", " ", false).to_str()? == r"^x(?:😀|😁y)$"
+}
